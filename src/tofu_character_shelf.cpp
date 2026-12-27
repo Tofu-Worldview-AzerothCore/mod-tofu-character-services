@@ -4,11 +4,11 @@
  * State: tofu_character_shelf (characters), one row per shelved character, read into memory at startup. A row's
  * notice is 1 when the shelf moved the character there by itself, until the account's next login names it in chat.
  *
- * The 9 rule (TofuCharServices.Shelf.MaxActive) is kept every time the character list is asked for
+ * The list limit (TofuCharServices.Shelf.MaxActive) is kept every time the character list is asked for
  * (OnBeforeAccountCharacterEnum), so it covers every way a character reaches an account: created, migrated in,
  * .character changeaccount, a restored deleted character, a player dump. Too many: the newest character (latest
  * creation) stays; of the rest, characters that never logged in go first (oldest created first), then those whose
- * last logout is oldest; a tie goes to the one lower on the character screen (Chris, 2026-12-21). None at all: the
+ * last logout is oldest; a tie goes to the one lower on the character screen. None at all: the
  * shelved character played last comes back, so an account is never left with an empty list.
  *
  * Writes are synchronous (DirectExecute): the list query that follows a hook, a logout, or a swap must see them.

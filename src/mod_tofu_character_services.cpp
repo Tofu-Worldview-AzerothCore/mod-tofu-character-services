@@ -16,7 +16,7 @@
  *   LeaveCombat.Cooldown seconds.
  * - Refresh all cooldowns: clears every spell and item cooldown of the player and the active pet, out of combat and only
  *   in the zones of ResetCooldowns.Zones (the capital cities and GM Island). Never a group bot's.
- * - Character shelf: keeps at most 9 characters on the account's character list and the rest on a shelf, with swaps
+ * - Character shelf: keeps at most Shelf.MaxActive characters on the account's character list and the rest on a shelf, with swaps
  *   (tofu_character_shelf.cpp; needs core patch 0007).
  * - Talent sets: talents, glyphs, action bars, and hunter pet talents, loaded into the active spec with guards against
  *   carrying anything over from the tree being left (tofu_talent_sets.cpp).

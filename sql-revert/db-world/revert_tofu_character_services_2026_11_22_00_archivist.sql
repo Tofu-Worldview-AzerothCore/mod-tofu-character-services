@@ -1,5 +1,5 @@
 -- revert_tofu_character_services_2026_11_22_00_archivist.sql
--- Removes everything tofu_character_services_2026_11_22_00_archivist.sql adds (creature_template and creature_template_model 900042, gossip_menu 900070, npc_text 900018 to 900019, 900064 to 900066, 900083, and 900084) and any spawn of 900042. Run by hand in HeidiSQL against acore_world only after the module is removed from the build; otherwise the updater adds the rows back at the next start.
+-- Removes everything tofu_character_services_2026_11_22_00_archivist.sql adds (creature_template and creature_template_model 900042, gossip_menu 900070, npc_text 900018 to 900019, 900064 to 900066, 900083, and 900084) and any spawn of 900042. Run by hand against acore_world only after the module is removed from the build; otherwise the updater adds the rows back at the next start.
 -- Schema: acore_world. Re-runnable. No stock rows change.
 -- Check: SELECT COUNT(*) FROM acore_world.creature_template WHERE entry = 900042;  -- expected 0
 
