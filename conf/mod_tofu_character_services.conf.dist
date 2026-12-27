@@ -4,7 +4,7 @@
 # mod-tofu-character-services
 ########################################
 #
-# The services behind the Journal's Character Services page (Server tab; mod-forever-journal, src/JournalTofuServices.cpp): Unstuck, leave combat, refresh cooldowns, name, race, and faction change, migrate to another account, the character list's order and shelf, saved talent sets, and buttons for the player commands of mod-aoe-loot (.aoeloot), mod-individual-xp (.xp), and mod-realm-first-titles (.realmfirst), each with its own key below. Bots never get these services. Archivist Ellery Ashby <Retired Archivist> (creature 900042) only tells players where the page is.
+# The services behind the Journal's Character Services page (Server tab; mod-forever-journal, src/JournalTofuServices.cpp): Unstuck, leave combat, refresh cooldowns, Change Character, faction change, restoring deleted characters, migrate to another account, the character list's order and shelf, saved talent sets, and buttons for the player commands of mod-aoe-loot (.aoeloot), mod-individual-xp (.xp), and mod-realm-first-titles (.realmfirst), each with its own key below. Bots never get these services. Archivist Ellery Ashby <Retired Archivist> (creature 900042) only tells players where the page is.
 #
 #    TofuCharServices.Enable
 #        Description: Turn the module on. While off, the Journal page says the services are closed and .charorder is refused.
@@ -22,16 +22,21 @@ TofuCharServices.Enable = 0
 
 TofuCharServices.OrderCommand = 1
 
-#    TofuCharServices.RenameCost
 #    TofuCharServices.RaceChangeCost
 #    TofuCharServices.FactionChangeCost
-#        Description: Price in copper (10000 = 1 gold), taken when the change is bought and refunded in full if the
+#        Description: Price of Change Character (name, race, gender, and look on one screen: RaceChangeCost) and of the faction change, in copper (10000 = 1 gold), taken when the change is bought and refunded in full if the
 #                     player cancels it before logging out. 0 is free.
 #        Default:     0
 
-TofuCharServices.RenameCost = 0
 TofuCharServices.RaceChangeCost = 0
 TofuCharServices.FactionChangeCost = 0
+
+#    TofuCharServices.Restore.Enable
+#        Description: Let players bring back the deleted characters of their own account. Needs CharDelete.Method = 1 in worldserver.conf, which keeps deleted characters; CharDelete.KeepDays is how long (0: forever), and the core purges older ones for good at each start. A restored character without a guild joins the challenge guild at its first login when it is on a challenge (ChallengeModes.Guild.Id), else it gets one invite to mod-starter-guild's guild.
+#        Default:     0 - Off
+#                     1 - On
+
+TofuCharServices.Restore.Enable = 0
 
 #    TofuCharServices.Unstuck.Enable
 #        Description: Offer Unstuck, in any state: alive, in combat, dead, or a ghost. It is a 10 second cast (the stock Stuck spell, 7355) that moving, an interrupt, or a direct hit stops; the cooldown starts only when it finishes. It goes where the client's own stuck help goes: a dead character to its graveyard (and back to life there), a living one to its Hearthstone's inn while the Hearthstone is ready, else 5 yards away. The player arrives with Unstuck.HealthPct health and mana and Resurrection Sickness. Refused on a flight path and for a dead Hardcore character (mod-challenge-modes).

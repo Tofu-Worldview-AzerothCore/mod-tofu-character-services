@@ -39,6 +39,10 @@ namespace TofuCharacterShelf
     void Take(Player* player, uint32 guid);
     void Swap(Player* player, uint32 incoming, uint32 outgoing);
 
+    // For Restore Character: whether the account's character list holds no more (false while the shelf is off), and putting a restored character on the shelf.
+    bool IsListFull(uint32 accountId);
+    void PutRestored(uint32 guid);
+
     // Registers the account, player, and world scripts (the character list hooks, the login line, delete with the
     // character, the startup load and purge).
     void AddScripts();

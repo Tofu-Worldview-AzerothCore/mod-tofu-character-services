@@ -6,9 +6,8 @@
  * Archivist Ellery Ashby (creature 900042), who used to offer them, is retired: his greeting is database gossip.
  * - Character order: reorder the characters on the account (writes characters.order, which the core's character list
  *   query sorts by). Ported from Souicia/mod-character-order (MIT, see NOTICE), as is .charorder.
- * - Name, race, and faction change: set the core's at-login flag (AT_LOGIN_RENAME, AT_LOGIN_CHANGE_RACE,
- *   AT_LOGIN_CHANGE_FACTION), the same flags .character rename, changerace and changefaction set. The 3.3.5a client
- *   then shows its own screen at the character list, and the core's CharacterHandler does the conversion.
+ * - Change Character and faction change: set the core's at-login flag (AT_LOGIN_CHANGE_RACE, AT_LOGIN_CHANGE_FACTION), the same flags .character changerace and changefaction set. The 3.3.5a client then shows its own screen at the character list, and the core's CharacterHandler does the conversion. The race change screen also takes a new name, gender, and look, and accepts the same race, so it is the one service for all of them.
+ * - Restore Character: brings back a deleted character of the account (tofu_character_restore.cpp).
  * - Move to another account: moves the character to the account whose name the player types (characters.account, as the
  *   GM command .character changeaccount does). The player is sent to the character screen at once, and the move is
  *   written in the logout hook, after the core's logout save.
@@ -55,6 +54,7 @@
 #include "WorldConfig.h"
 #include "WorldSession.h"
 #include "tofu_character_services_api.h"
+#include "tofu_character_restore.h"
 #include "tofu_character_shelf.h"
 #include "tofu_talent_sets.h"
 #include "tofu_unstuck.h"
@@ -102,6 +102,9 @@ namespace
     // Unix time Leave combat is ready again (1 and 2 are the talent sets, 3 is Unstuck).
     constexpr uint32 SETTING_CHANGE = 5; // the at-login flag of a paid change until the login after it is finished, for the Journal's achievements
     constexpr uint32 SETTING_LEAVE_READY_AT = 4;
+    // The race and a hash of the name before a paid Change Character, to tell which of the two it changed.
+    constexpr uint32 SETTING_OLD_RACE = 6;
+    constexpr uint32 SETTING_OLD_NAME = 7;
 
     constexpr float XP_RATE_MIN = 1.0f;
     constexpr float XP_RATE_MAX = 20.0f;
@@ -132,7 +135,6 @@ namespace
     {
         bool enable = false;
         bool command = true;
-        uint32 renameCost = 0;
         uint32 raceCost = 0;
         uint32 factionCost = 0;
         bool leaveCombat = true;
@@ -162,7 +164,6 @@ namespace
     {
         g_Config.enable = sConfigMgr->GetOption<bool>("TofuCharServices.Enable", false);
         g_Config.command = sConfigMgr->GetOption<bool>("TofuCharServices.OrderCommand", true);
-        g_Config.renameCost = sConfigMgr->GetOption<uint32>("TofuCharServices.RenameCost", 0);
         g_Config.raceCost = sConfigMgr->GetOption<uint32>("TofuCharServices.RaceChangeCost", 0);
         g_Config.factionCost = sConfigMgr->GetOption<uint32>("TofuCharServices.FactionChangeCost", 0);
         g_Config.leaveCombat = sConfigMgr->GetOption<bool>("TofuCharServices.LeaveCombat.Enable", true);
@@ -190,6 +191,7 @@ namespace
         TofuUnstuck::LoadConfig();
         TofuTalentSets::LoadConfig();
         TofuCharacterShelf::LoadConfig();
+        TofuCharacterRestore::LoadConfig();
     }
 
     void Notify(Player* player, std::string const& text)
@@ -531,7 +533,7 @@ namespace
     }
 
     // ---------------------------------------------------------------------------------------------------------
-    // Name, race, and faction change
+    // Change Character and faction change
     // ---------------------------------------------------------------------------------------------------------
 
     struct ServiceInfo
@@ -545,8 +547,7 @@ namespace
     {
         switch (flag)
         {
-            case AT_LOGIN_RENAME:       return { AT_LOGIN_RENAME, "name change", g_Config.renameCost };
-            case AT_LOGIN_CHANGE_RACE:  return { AT_LOGIN_CHANGE_RACE, "race change", g_Config.raceCost };
+            case AT_LOGIN_CHANGE_RACE:  return { AT_LOGIN_CHANGE_RACE, "character change", g_Config.raceCost };
             default:                    return { AT_LOGIN_CHANGE_FACTION, "faction change", g_Config.factionCost };
         }
     }
@@ -589,7 +590,7 @@ namespace
         return false;
     }
 
-    // Common refusals for name, race, and faction change. Returns true and sets reason when the player may not.
+    // Common refusals for Change Character and faction change. Returns true and sets reason when the player may not.
     bool IsRefused(Player* player, std::string& reason)
     {
         if (!g_Config.enable)
@@ -620,6 +621,15 @@ namespace
         return false;
     }
 
+    // FNV-1a, because a player setting holds only a number.
+    uint32 NameHash(std::string const& name)
+    {
+        uint32 hash = 2166136261u;
+        for (char const c : name)
+            hash = (hash ^ uint8(c)) * 16777619u;
+        return hash;
+    }
+
     void BuyService(Player* player, AtLoginFlags flag)
     {
         ServiceInfo const service = GetService(flag);
@@ -642,6 +652,8 @@ namespace
 
         player->UpdatePlayerSetting(SETTING_SOURCE, SETTING_PAID, service.cost);
         player->UpdatePlayerSetting(SETTING_SOURCE, SETTING_CHANGE, uint32(service.flag));
+        player->UpdatePlayerSetting(SETTING_SOURCE, SETTING_OLD_RACE, player->getRace(true));
+        player->UpdatePlayerSetting(SETTING_SOURCE, SETTING_OLD_NAME, NameHash(player->GetName()));
         player->SetAtLoginFlag(service.flag);
         // Save now so the flag, the payment, and the refund record cannot be lost to a crash before logout.
         player->SaveToDB(false, false);
@@ -680,7 +692,13 @@ namespace
             return;
         player->UpdatePlayerSetting(SETTING_SOURCE, SETTING_CHANGE, 0);
 #ifdef TOFU_HAS_JOURNAL_ISLAND
-        Journal::Island::OnIdentityChanged(player, flag == AT_LOGIN_RENAME ? Journal::Island::Identity::NAME : flag == AT_LOGIN_CHANGE_RACE ? Journal::Island::Identity::RACE : Journal::Island::Identity::FACTION);
+        using Journal::Island::Identity;
+        if (flag == AT_LOGIN_CHANGE_FACTION)
+            Journal::Island::OnIdentityChanged(player, Identity::FACTION);
+        else if (flag == AT_LOGIN_CHANGE_RACE && player->getRace(true) != player->GetPlayerSetting(SETTING_SOURCE, SETTING_OLD_RACE).value)
+            Journal::Island::OnIdentityChanged(player, Identity::RACE);
+        if (NameHash(player->GetName()) != player->GetPlayerSetting(SETTING_SOURCE, SETTING_OLD_NAME).value)
+            Journal::Island::OnIdentityChanged(player, Identity::NAME);
 #endif
     }
 
@@ -1249,11 +1267,17 @@ namespace TofuCharServices
             add("refreshCost", std::to_string(g_Config.resetCooldownsCost));
         }
 
-        add("pending", player->HasAtLoginFlag(AT_LOGIN_RENAME) ? "name" : player->HasAtLoginFlag(AT_LOGIN_CHANGE_RACE) ? "race" : player->HasAtLoginFlag(AT_LOGIN_CHANGE_FACTION) ? "faction" : "");
-        add("nameCost", std::to_string(g_Config.renameCost));
-        add("raceCost", std::to_string(g_Config.raceCost));
+        // A rename a GM set waits as a character change too, so the player sees it and can cancel it.
+        add("pending", player->HasAtLoginFlag(AtLoginFlags(AT_LOGIN_RENAME | AT_LOGIN_CHANGE_RACE)) ? "change" : player->HasAtLoginFlag(AT_LOGIN_CHANGE_FACTION) ? "faction" : "");
+        add("changeCost", std::to_string(g_Config.raceCost));
         add("factionCost", std::to_string(g_Config.factionCost));
         add("migrate", Flag(g_Config.migrate));
+        add("restore", Flag(TofuCharacterRestore::IsEnabled()));
+        if (TofuCharacterRestore::IsEnabled())
+        {
+            add("restoreDays", std::to_string(TofuCharacterRestore::KeepDays()));
+            add("restoreCount", std::to_string(TofuCharacterRestore::List(player).size()));
+        }
 
         add("aoe", g_Config.aoeLoot ? Flag(AoeLootOn(player)) : "-1");
         add("realm", g_Config.realmFirst ? Flag(RealmFirstEligible(player)) : "-1");
@@ -1313,6 +1337,16 @@ namespace TofuCharServices
             rows.push_back({ std::to_string(guid), fields[1].Get<std::string>(), std::to_string(fields[2].Get<uint8>()), std::to_string(fields[3].Get<uint8>()), std::to_string(fields[4].Get<uint8>()),
                 std::to_string(fields[5].Get<uint8>()), Flag(TofuCharacterShelf::OnShelf(guid)), Flag(me), Flag(SettingValue(fields[6].Get<std::string>(), 0) != 0), Flag(fallen) });
         } while (result->NextRow());
+        return rows;
+    }
+
+    std::vector<Row> DeletedCharacters(Player* player)
+    {
+        std::vector<Row> rows;
+        if (!Serves(player))
+            return rows;
+        for (TofuCharacterRestore::Deleted const& d : TofuCharacterRestore::List(player))
+            rows.push_back({ std::to_string(d.guid), d.name, std::to_string(d.level), std::to_string(d.race), std::to_string(d.gender), std::to_string(d.playerClass), std::to_string(d.secondsLeft), Flag(d.nameTaken) });
         return rows;
     }
 
@@ -1379,9 +1413,7 @@ namespace TofuCharServices
 
         uint32 const id = Acore::StringTo<uint32>(a).value_or(0);
 
-        if (action == "name")
-            BuyService(player, AT_LOGIN_RENAME);
-        else if (action == "race")
+        if (action == "change")
             BuyService(player, AT_LOGIN_CHANGE_RACE);
         else if (action == "faction")
             BuyService(player, AT_LOGIN_CHANGE_FACTION);
@@ -1389,6 +1421,8 @@ namespace TofuCharServices
             CancelService(player);
         else if (action == "migrate")
             MigrateCharacter(player, a);
+        else if (action == "restore")
+            TofuCharacterRestore::Restore(player, id);
         else if (action == "unstuck")
             TofuUnstuck::Use(player);
         else if (action == "leave")
@@ -1524,7 +1558,7 @@ public:
     void OnAfterConfigLoad(bool /*reload*/) override
     {
         LoadConfig();
-        LOG_INFO("module", "mod-tofu-character-services: {} (name {}c, race {}c, faction {}c, leave combat {} every {}s, .charorder {}, autoalt {}, aoeloot {}, xp {}, realm first {}, node tracking {}, node glow {}, migrate {}, refresh in {} zones, {}, {}, {}).", g_Config.enable ? "enabled" : "disabled", g_Config.renameCost, g_Config.raceCost, g_Config.factionCost, g_Config.leaveCombat ? "on" : "off", g_Config.leaveCombatCooldown, g_Config.command ? "on" : "off", g_Config.autoAlt ? "on" : "off", g_Config.aoeLoot ? "on" : "off", g_Config.xp ? "on" : "off", g_Config.realmFirst ? "on" : "off", g_Config.nodeTracking ? "on" : "off", g_Config.nodeGlow ? "on" : "off", g_Config.migrate ? "on" : "off", g_Config.resetCooldowns ? g_Config.resetCooldownsZones.size() : 0, TofuUnstuck::StatusText(), TofuTalentSets::StatusText(), TofuCharacterShelf::StatusText());
+        LOG_INFO("module", "mod-tofu-character-services: {} (character change {}c, faction {}c, leave combat {} every {}s, .charorder {}, autoalt {}, aoeloot {}, xp {}, realm first {}, node tracking {}, node glow {}, migrate {}, refresh in {} zones, {}, {}, {}, {}).", g_Config.enable ? "enabled" : "disabled", g_Config.raceCost, g_Config.factionCost, g_Config.leaveCombat ? "on" : "off", g_Config.leaveCombatCooldown, g_Config.command ? "on" : "off", g_Config.autoAlt ? "on" : "off", g_Config.aoeLoot ? "on" : "off", g_Config.xp ? "on" : "off", g_Config.realmFirst ? "on" : "off", g_Config.nodeTracking ? "on" : "off", g_Config.nodeGlow ? "on" : "off", g_Config.migrate ? "on" : "off", g_Config.resetCooldowns ? g_Config.resetCooldownsZones.size() : 0, TofuUnstuck::StatusText(), TofuTalentSets::StatusText(), TofuCharacterShelf::StatusText(), TofuCharacterRestore::StatusText());
     }
 };
 
@@ -1536,4 +1570,5 @@ void AddSC_mod_tofu_character_services()
     TofuTalentSets::AddScripts();
     TofuUnstuck::AddScripts();
     TofuCharacterShelf::AddScripts();
+    TofuCharacterRestore::AddScripts();
 }

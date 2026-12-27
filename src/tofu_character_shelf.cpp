@@ -318,6 +318,16 @@ bool TofuCharacterShelf::OnShelf(uint32 guid)
     return On() && IsShelved(guid);
 }
 
+bool TofuCharacterShelf::IsListFull(uint32 accountId)
+{
+    return On() && CountActive(LoadAccount(accountId)) >= g_Config.maxActive;
+}
+
+void TofuCharacterShelf::PutRestored(uint32 guid)
+{
+    PutOnShelf(guid, false);
+}
+
 void TofuCharacterShelf::Shelve(Player* player, uint32 guid)
 {
     if (!On())
