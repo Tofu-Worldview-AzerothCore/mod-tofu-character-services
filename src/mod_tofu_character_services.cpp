@@ -1106,10 +1106,24 @@ namespace
         std::string accountName = typed;
         std::transform(accountName.begin(), accountName.end(), accountName.begin(), [](unsigned char c) { return static_cast<char>(std::toupper(c)); });
 
+        // Checked before the lookup, so the answer is the same whether or not such an account exists.
+        if (StartsWithIgnoreCase(accountName, g_Config.migrateExcludedPrefix))
+        {
+            Notify(player, "Characters cannot be moved to a bot account.");
+            return;
+        }
+
+        // One answer for a missing, a full, and a death knight capped account: account names are logins, and a player must not learn which exist. The log has the reason, without the typed text.
+        auto refuseDestination = [player](std::string const& why)
+        {
+            LOG_INFO("module", "mod-tofu-character-services: {} (guid {}) was refused a move: {}.", player->GetName(), player->GetGUID().GetCounter(), why);
+            Notify(player, "The character cannot be moved there. Check the account name, and that the account has room for this character.");
+        };
+
         uint32 const accountId = AccountMgr::GetId(accountName);
         if (!accountId)
         {
-            Notify(player, "No account named " + accountName + ".");
+            refuseDestination("no such account");
             return;
         }
         if (accountId == player->GetSession()->GetAccountId())
@@ -1117,14 +1131,9 @@ namespace
             Notify(player, player->GetName() + " is already on account " + accountName + ".");
             return;
         }
-        if (StartsWithIgnoreCase(accountName, g_Config.migrateExcludedPrefix))
-        {
-            Notify(player, "Characters cannot be moved to a bot account.");
-            return;
-        }
         if (AccountMgr::GetCharactersCount(accountId) >= sWorld->getIntConfig(CONFIG_CHARACTERS_PER_REALM))
         {
-            Notify(player, "Account " + accountName + " has no free character slot.");
+            refuseDestination("account " + std::to_string(accountId) + " is full");
             return;
         }
         if (player->getClass() == CLASS_DEATH_KNIGHT)
@@ -1134,7 +1143,7 @@ namespace
                 deathKnights = (*result)[0].Get<uint64>();
             if (deathKnights >= sWorld->getIntConfig(CONFIG_HEROIC_CHARACTERS_PER_REALM))
             {
-                Notify(player, "Account " + accountName + " already has as many death knights as it may.");
+                refuseDestination("account " + std::to_string(accountId) + " is at its death knight limit");
                 return;
             }
         }
