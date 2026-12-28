@@ -198,15 +198,13 @@ public:
             character->setCinematic(1);
         character->SetAtLoginFlag(AT_LOGIN_FIRST);
 
-        // Written before the next command runs, so that a pasted list counts its own characters.
+        // On the worker connection, as the core's own creation: a new character's statements do not exist on a synchronous one, and sending them there stops the server. Waited for, so that a pasted list counts its own characters.
         CharacterDatabaseTransaction transaction = CharacterDatabase.BeginTransaction();
         character->SaveToDB(transaction, true, false);
-        CharacterDatabase.DirectCommitTransaction(transaction);
-
-        uint32 const guid = character->GetGUID().GetCounter();
-        if (!CharacterDatabase.Query("SELECT 1 FROM characters WHERE guid = {}", guid))
+        if (!CharacterDatabase.AsyncCommitTransaction(transaction).m_future.get())
             return refuse("The database did not take it; Errors.log says why.");
 
+        uint32 const guid = character->GetGUID().GetCounter();
         sScriptMgr->OnPlayerCreate(character.get());
         sCharacterCache->AddCharacterCacheEntry(character->GetGUID(), accountId, character->GetName(), character->getGender(), character->getRace(), character->getClass(), character->GetLevel());
         sWorld->UpdateRealmCharCount(accountId);
