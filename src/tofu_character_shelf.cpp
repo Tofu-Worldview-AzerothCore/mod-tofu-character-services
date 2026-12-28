@@ -126,8 +126,6 @@ namespace
         for (Entry const& e : list)
             (e.shelved ? shelved : active).push_back(&e);
 
-        LOG_INFO("module", "mod-tofu-character-services: shelf: character list for account {}: {} listed, {} shelved.", accountId, active.size(), shelved.size());
-
         auto older = [](Entry const* a, Entry const* b) { return a->lastPlayed != b->lastPlayed ? a->lastPlayed < b->lastPlayed : a->guid < b->guid; };
         if (active.size() > g_Config.maxActive)
         {
@@ -218,12 +216,9 @@ namespace
                 Enforce(accountId);
         }
 
-        bool CanAccountShowCharacter(uint32 accountId, uint32 guidLow) override
+        bool CanAccountShowCharacter(uint32 /*accountId*/, uint32 guidLow) override
         {
-            if (!On() || !IsShelved(guidLow))
-                return true;
-            LOG_INFO("module", "mod-tofu-character-services: shelf: guid {} left out of account {}'s character list.", guidLow, accountId);
-            return false;
+            return !On() || !IsShelved(guidLow);
         }
     };
 
