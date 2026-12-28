@@ -56,6 +56,7 @@
 #include "tofu_character_services_api.h"
 #include "tofu_character_restore.h"
 #include "tofu_character_shelf.h"
+#include "tofu_make_character.h"
 #include "tofu_talent_sets.h"
 #include "tofu_unstuck.h"
 
@@ -1580,4 +1581,5 @@ void AddSC_mod_tofu_character_services()
     TofuUnstuck::AddScripts();
     TofuCharacterShelf::AddScripts();
     TofuCharacterRestore::AddScripts();
+    TofuMakeCharacter::AddScripts();
 }

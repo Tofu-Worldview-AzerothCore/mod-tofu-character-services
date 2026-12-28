@@ -8,6 +8,7 @@ Lets players handle chores on their own characters that otherwise need a game ma
 - Unstuck, leave combat, and a cooldown refresh in capital cities.
 - Saved talent sets with glyphs and action bars.
 - Character screen order (`.charorder`) and a shelf for characters past the screen's 10-character limit.
+- `makechar`, a console and administrator command that creates a character with an exact look.
 
 ## Install
 
