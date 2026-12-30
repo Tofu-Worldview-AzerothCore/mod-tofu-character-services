@@ -240,7 +240,7 @@ namespace
             do
             {
                 Field* f = result->Fetch();
-                handler.SendSysMessage("|cffffd200" + f[1].Get<std::string>() + " went to your character shelf to keep " + std::to_string(g_Config.maxActive) + " characters on your list. Bring it back in the Journal: Server, Character Services, My Characters.|r");
+                handler.SendSysMessage("|cffffd200" + f[1].Get<std::string>() + " went to your character shelf to keep " + std::to_string(g_Config.maxActive) + " characters on your list. Bring it back in the Journal: Character, Services & Settings, My Characters.|r");
                 CharacterDatabase.Execute("UPDATE tofu_character_shelf SET notice = 0 WHERE guid = {}", uint32(f[0].Get<uint64>()));
             } while (result->NextRow());
         }

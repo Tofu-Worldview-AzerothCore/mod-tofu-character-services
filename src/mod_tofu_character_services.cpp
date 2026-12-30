@@ -1522,7 +1522,7 @@ public:
 
         if (!g_Config.enable || !g_Config.command)
         {
-            handler->SendSysMessage("Character ordering by command is turned off. Use the Journal instead: Server, Character Services, My Characters.");
+            handler->SendSysMessage("Character ordering by command is turned off. Use the Journal instead: Character, Services & Settings, My Characters.");
             return true;
         }
 

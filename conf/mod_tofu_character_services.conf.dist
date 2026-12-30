@@ -4,7 +4,7 @@
 # mod-tofu-character-services
 ########################################
 #
-# The services behind the Journal's Character Services page (Server tab; mod-forever-journal, src/JournalTofuServices.cpp): Unstuck, leave combat, refresh cooldowns, Change Character, faction change, restoring deleted characters, migrate to another account, the character list's order and shelf, saved talent sets, and buttons for the player commands of mod-aoe-loot (.aoeloot), mod-individual-xp (.xp), and mod-realm-first-titles (.realmfirst), each with its own key below. Bots never get these services. Archivist Ellery Ashby <Retired Archivist> (creature 900042) only tells players where the page is.
+# The services behind the Journal's Services & Settings page (Character tab; mod-forever-journal, src/JournalTofuServices.cpp): Unstuck, leave combat, refresh cooldowns, Change Character, faction change, restoring deleted characters, migrate to another account, the character list's order and shelf, saved talent sets, and buttons for the player commands of mod-aoe-loot (.aoeloot), mod-individual-xp (.xp), and mod-realm-first-titles (.realmfirst), each with its own key below. Bots never get these services. Archivist Ellery Ashby <Retired Archivist> (creature 900042) only tells players where the page is.
 #
 #    TofuCharServices.Enable
 #        Description: Turn the module on. While off, the Journal page says the services are closed and .charorder is refused.
