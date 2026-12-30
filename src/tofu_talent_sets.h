@@ -18,12 +18,24 @@ class Player;
 
 namespace TofuTalentSets
 {
+    // Whose builds a list holds, always of the player's own class. Account and Server also hold what every level 80 uses right now.
+    enum class Scope
+    {
+        Character,
+        Account,
+        Server
+    };
+
     struct Summary
     {
-        uint32 id;
+        uint32 ownerGuid;
+        uint32 id;                      // the set's number for its owner; 0: what the owner uses right now
         std::string name;
+        std::string ownerName;
+        uint8 ownerLevel;
         std::array<uint32, 3> points;   // per tree, in the client's order
-        bool active;                    // the active spec was last loaded from or saved to it, and still matches
+        bool active;                    // the player's active spec was last loaded from or saved to it, and still matches
+        bool canDelete;
     };
 
     struct Talent
@@ -32,30 +44,31 @@ namespace TofuTalentSets
         uint32 rank;                    // 1 = first
     };
 
-    struct Glyph
-    {
-        uint32 spellId;
-        bool major;
-    };
-
     void LoadConfig();
     bool IsEnabled();
     std::string StatusText();
-    uint32 MaxSets();
     uint32 LoadCost();
+    uint32 ResetCost();
 
-    // The character's sets, by id.
-    std::vector<Summary> List(Player* player);
+    std::vector<Summary> List(Player* player, Scope scope);
 
-    // One set's talents and glyphs; false when it does not exist.
-    bool Describe(Player* player, uint32 id, std::vector<Talent>& talents, std::vector<Glyph>& glyphs);
+    // The name of the build the active spec has, empty when it has none or its talents have changed since.
+    std::string Equipped(Player* player);
 
-    // Each answers on screen and in chat, and refuses what it cannot do.
+    // One build's talents, of any character of the player's class (id 0: what it uses right now); empty when there is none.
+    std::vector<Talent> Describe(Player* player, uint32 ownerGuid, uint32 id);
+
+    // The glyph spell of each slot of one of the player's own sets, 0 for an empty one; no other build has glyphs.
+    std::vector<uint32> Glyphs(Player* player, uint32 ownerGuid, uint32 id);
+
+    // Each answers on screen and in chat, and refuses what it cannot do. An empty name is "<character> <points>/<points>/<points>".
     void SaveNew(Player* player, std::string const& name);
-    void Load(Player* player, uint32 id);
+    void Load(Player* player, uint32 ownerGuid, uint32 id);
+    void Copy(Player* player, uint32 ownerGuid, uint32 id);
+    void Reset(Player* player);
     void Overwrite(Player* player, uint32 id);
     void Rename(Player* player, uint32 id, std::string const& name);
-    void Delete(Player* player, uint32 id);
+    void Delete(Player* player, uint32 ownerGuid, uint32 id);
 
     // Registers the player, pet, and world scripts (delete with the character, sync at logout, pet talents on summon, startup purge).
     void AddScripts();

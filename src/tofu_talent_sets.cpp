@@ -1,5 +1,5 @@
 /*
- * mod-tofu-character-services: saved talent sets (the Journal's Character Services page).
+ * mod-tofu-character-services: saved talent sets (the Journal's Talents page).
  *
  * A set is a snapshot of the active spec: talents (talent id and rank), glyphs, the 144 action buttons, and, for a
  * hunter, the talents and action bar of each pet that was out when the set was saved or synced. Loading a set rebuilds
@@ -35,6 +35,12 @@
  * logout), the pet is given those talents and its saved action bar a moment later; later summons leave the pet's
  * talents alone, so changes the player makes are kept (and saved into the set at the next save or load while the pet
  * is out).
+ *
+ * Other characters' builds (Chris, 2026-12-29): every saved set of every player character, and the talents every level 80
+ * uses right now, can be read and loaded by characters of the same class. Nothing is stored for that: the lists are read
+ * from the sets and from character_talent. A build of another character is its talents alone; the glyphs, bars, and pet of
+ * the one that loads it stay. Its name is kept in tofu_talent_equipped with the talents it gave, and shows as equipped for
+ * as long as the talents are still those. Bot accounts are left out. A reset is a load of a build with no talents.
  */
 
 #include "tofu_talent_sets.h"
@@ -48,6 +54,7 @@
 #include "Group.h"
 #include "GroupReference.h"
 #include "Log.h"
+#include "ObjectAccessor.h"
 #include "Pet.h"
 #include "Player.h"
 #include "ScriptMgr.h"
@@ -84,13 +91,16 @@ namespace
     constexpr uint32 CHALLENGE_IRON_MAN = 7;
 
     constexpr std::size_t NAME_MAX_LENGTH = 24;
-    constexpr uint32 MAX_SETS_LIMIT = 25;
+
+    // Characters of this level list their current talents without saving them.
+    constexpr uint8 LISTED_LEVEL = 80;
 
     struct Config
     {
         bool enable = false;
-        uint32 maxSets = 10;
         uint32 loadCost = 0;
+        uint32 resetCost = 0;
+        std::string botPrefix;          // accounts whose characters are never listed
         bool includeGlyphs = true;
         bool includeBars = true;
         bool clearOwnBuffs = true;
@@ -331,6 +341,156 @@ namespace
         return set;
     }
 
+    // ---------- every character's builds ----------
+
+    // One build in a list, or the one picked: setId 0 is what the character uses right now.
+    struct BuildData
+    {
+        uint32 ownerGuid = 0;
+        uint32 setId = 0;
+        std::string name;               // empty for setId 0
+        std::string ownerName;
+        uint32 ownerAccount = 0;
+        uint8 ownerLevel = 0;
+        TalentMap talents;
+    };
+
+    std::array<uint32, 3> PointsByTree(TalentMap const& talents)
+    {
+        std::array<uint32, 3> points{};
+        for (auto const& [talentId, rank] : talents)
+            if (TalentEntry const* talent = sTalentStore.LookupEntry(talentId))
+                if (TalentTabEntry const* tab = sTalentTabStore.LookupEntry(talent->TalentTab))
+                    if (tab->tabpage < points.size())
+                        points[tab->tabpage] += rank + 1;
+        return points;
+    }
+
+    // The name a build has when nobody gave it one: "Tofu 18/0/53".
+    std::string DefaultName(std::string const& owner, TalentMap const& talents)
+    {
+        std::array<uint32, 3> const points = PointsByTree(talents);
+        return owner + " " + std::to_string(points[0]) + "/" + std::to_string(points[1]) + "/" + std::to_string(points[2]);
+    }
+
+    // The part of a query's WHERE that every list shares: characters of a class that players own, optionally of one account or one character.
+    std::string OwnerFilter(uint8 classId, uint32 account, uint32 ownerGuid)
+    {
+        std::string filter = "c.class = " + std::to_string(classId) + " AND c.account <> 0 AND c.deleteInfos_Name IS NULL";
+        if (account)
+            filter += " AND c.account = " + std::to_string(account);
+        if (ownerGuid)
+            filter += " AND c.guid = " + std::to_string(ownerGuid);
+        if (!g_Config.botPrefix.empty())
+        {
+            std::string prefix = g_Config.botPrefix;
+            CharacterDatabase.EscapeString(prefix);
+            filter += " AND NOT EXISTS (SELECT 1 FROM `" + LoginDatabase.GetConnectionInfo()->database + "`.account a WHERE a.id = c.account AND LEFT(a.username, " + std::to_string(g_Config.botPrefix.size()) + ") = '" + prefix + "')";
+        }
+        return filter;
+    }
+
+    // The saved sets, in the order of their owners' names.
+    std::vector<BuildData> SavedBuilds(std::string const& filter)
+    {
+        std::vector<BuildData> builds;
+        QueryResult result = CharacterDatabase.Query("SELECT s.guid, s.set_id, s.name, c.name, c.account, c.level, t.talent_id, t.talent_rank FROM tofu_talent_set s JOIN characters c ON c.guid = s.guid "
+            "LEFT JOIN tofu_talent_set_talent t ON t.guid = s.guid AND t.set_id = s.set_id WHERE s.class = c.class AND {} ORDER BY c.name, s.guid, s.set_id", filter);
+        if (!result)
+            return builds;
+        do
+        {
+            Field* fields = result->Fetch();
+            uint32 const guid = fields[0].Get<uint32>();
+            uint32 const setId = fields[1].Get<uint32>();
+            if (builds.empty() || builds.back().ownerGuid != guid || builds.back().setId != setId)
+            {
+                BuildData build;
+                build.ownerGuid = guid;
+                build.setId = setId;
+                build.name = fields[2].Get<std::string>();
+                build.ownerName = fields[3].Get<std::string>();
+                build.ownerAccount = fields[4].Get<uint32>();
+                build.ownerLevel = fields[5].Get<uint8>();
+                builds.push_back(std::move(build));
+            }
+            if (!fields[6].IsNull())
+                builds.back().talents[fields[6].Get<uint32>()] = fields[7].Get<uint8>();
+        } while (result->NextRow());
+        return builds;
+    }
+
+    // What every character of LISTED_LEVEL uses right now: from the character itself while it is in the world, because the database is behind it, else as it was last saved.
+    std::vector<BuildData> CurrentBuilds(std::string const& filter)
+    {
+        std::vector<BuildData> builds;
+        QueryResult result = CharacterDatabase.Query("SELECT c.guid, c.name, c.account, c.level, t.spell FROM characters c LEFT JOIN character_talent t ON t.guid = c.guid AND (t.specMask & (1 << c.activeTalentGroup)) <> 0 "
+            "WHERE c.level >= {} AND {} ORDER BY c.name, c.guid", uint32(LISTED_LEVEL), filter);
+        if (!result)
+            return builds;
+        do
+        {
+            Field* fields = result->Fetch();
+            uint32 const guid = fields[0].Get<uint32>();
+            if (builds.empty() || builds.back().ownerGuid != guid)
+            {
+                BuildData build;
+                build.ownerGuid = guid;
+                build.ownerName = fields[1].Get<std::string>();
+                build.ownerAccount = fields[2].Get<uint32>();
+                build.ownerLevel = fields[3].Get<uint8>();
+                builds.push_back(std::move(build));
+            }
+            if (fields[4].IsNull())
+                continue;
+            if (TalentSpellPos const* pos = GetTalentSpellPos(fields[4].Get<uint32>()))
+            {
+                auto [itr, isNew] = builds.back().talents.try_emplace(pos->talent_id, pos->rank);
+                if (!isNew)
+                    itr->second = std::max(itr->second, pos->rank);
+            }
+        } while (result->NextRow());
+
+        for (BuildData& build : builds)
+            if (Player* owner = ObjectAccessor::FindPlayerByLowGUID(build.ownerGuid))
+                build.talents = CaptureTalents(owner);
+        std::erase_if(builds, [](BuildData const& build) { return build.talents.empty(); });
+        return builds;
+    }
+
+    // One build that this player may read; nothing for another class, a bot, or a deleted character.
+    std::optional<BuildData> FindBuild(Player* player, uint32 ownerGuid, uint32 setId)
+    {
+        if (!ownerGuid)
+            return std::nullopt;
+        std::string const filter = OwnerFilter(player->getClass(), 0, ownerGuid);
+        for (BuildData& build : setId ? SavedBuilds(filter) : CurrentBuilds(filter))
+            if (build.setId == setId)
+                return std::move(build);
+        return std::nullopt;
+    }
+
+    // The talents as text, to compare with later: "12:4,40:0".
+    std::string TalentText(TalentMap const& talents)
+    {
+        std::string text;
+        for (auto const& [talentId, rank] : talents)
+            text += (text.empty() ? "" : ",") + std::to_string(talentId) + ":" + std::to_string(uint32(rank));
+        return text;
+    }
+
+    void ForgetEquipped(Player* player)
+    {
+        CharacterDatabase.DirectExecute("DELETE FROM tofu_talent_equipped WHERE guid = {} AND spec = {}", player->GetGUID().GetCounter(), uint32(player->GetActiveSpec()));
+    }
+
+    // The name of a build the active spec now has from another character, with the talents it gave.
+    void RememberEquipped(Player* player, std::string name)
+    {
+        CharacterDatabase.EscapeString(name);
+        CharacterDatabase.DirectExecute("REPLACE INTO tofu_talent_equipped (guid, spec, name, talents) VALUES ({}, {}, '{}', '{}')", player->GetGUID().GetCounter(), uint32(player->GetActiveSpec()), name, TalentText(CaptureTalents(player)));
+    }
+
     std::optional<PetData> LoadPet(uint32 guid, uint32 id, uint32 petNumber)
     {
         PetData data;
@@ -387,10 +547,12 @@ namespace
     }
 
     // Writes the player's current active spec into set id (new or overwritten). The name is validated by the caller.
-    void WriteSet(Player* player, uint32 id, std::string const& name)
+    // other: these talents in place of the player's own; the set is then not the one in use.
+    void WriteSet(Player* player, uint32 id, std::string name, TalentMap const* other = nullptr)
     {
         uint32 const guid = player->GetGUID().GetCounter();
-        TalentMap const talents = CaptureTalents(player);
+        TalentMap const talents = other ? *other : CaptureTalents(player);
+        CharacterDatabase.EscapeString(name);
 
         CharacterDatabaseTransaction trans = CharacterDatabase.BeginTransaction();
         trans->Append("DELETE FROM tofu_talent_set WHERE guid = {} AND set_id = {}", guid, id);
@@ -406,7 +568,10 @@ namespace
             AppendPet(trans, guid, id, *pet);
         CharacterDatabase.DirectCommitTransaction(trans);
 
+        if (other)
+            return;
         player->UpdatePlayerSetting(SETTING_SOURCE, SETTING_ACTIVE_SET + player->GetActiveSpec(), id);
+        ForgetEquipped(player);
     }
 
     void DeleteSet(uint32 guid, uint32 id)
@@ -701,36 +866,22 @@ namespace
         return "";
     }
 
-    void LoadSetInto(Player* player, uint32 id)
+    // What a load puts on the character.
+    struct LoadPlan
     {
-        std::string const refusal = LoadRefusal(player);
-        if (!refusal.empty())
-        {
-            Notify(player, refusal);
-            return;
-        }
+        SetData set;                    // id 0: not one of the character's own sets
+        bool own = false;               // one of its own sets: glyphs, bars, and pets too
+        bool reset = false;             // no talents: Reset Talents
+        uint32 cost = 0;
+    };
 
+    void ApplyLoad(Player* player, LoadPlan const& plan)
+    {
+        SetData const* set = &plan.set;
         uint32 const guid = player->GetGUID().GetCounter();
-        if (g_Config.loadCost && !player->HasEnoughMoney(g_Config.loadCost))
-        {
-            Notify(player, "Loading a talent set costs " + MoneyText(g_Config.loadCost) + ".");
-            return;
-        }
-
-        // The set being left keeps the buttons, glyphs, and pet it had.
-        SyncActiveSet(player);
-
-        std::optional<SetData> set = LoadSet(guid, id, true);
-        if (!set)
-        {
-            Notify(player, "That talent set no longer exists.");
-            return;
-        }
-        if (set->classId != player->getClass())
-        {
-            Notify(player, "That talent set belongs to another class.");
-            return;
-        }
+        uint32 const id = plan.own ? set->id : 0;
+        bool const withGlyphs = plan.own && g_Config.includeGlyphs;
+        bool const withBars = plan.own && g_Config.includeBars;
 
         // The reset takes off an offhand that only Titan's Grip or a shaman's Dual Wield allowed (to the bags, or by mail
         // when they are full), and learning the talent again does not put it back; that is done below.
@@ -756,10 +907,10 @@ namespace
         player->UnsummonAllTotems();
         player->RemoveAllControlled();
 
-        if (g_Config.includeBars)
+        if (withBars)
             player->SendActionButtons(2);   // the client clears its bars until the new ones arrive
 
-        if (g_Config.includeGlyphs)
+        if (withGlyphs)
             for (uint8 slot = 0; slot < MAX_GLYPH_SLOT_INDEX; ++slot)
                 if (GlyphPropertiesEntry const* glyph = sGlyphPropertiesStore.LookupEntry(player->GetGlyph(slot)))
                     player->RemoveAurasDueToSpell(glyph->SpellId);
@@ -801,7 +952,7 @@ namespace
                 learnedPoints += std::min(itr->second, rank) + 1;
         }
 
-        if (g_Config.includeGlyphs)
+        if (withGlyphs)
         {
             uint32 const enabledSlots = player->GetUInt32Value(PLAYER_GLYPHS_ENABLED);
             for (uint8 slot = 0; slot < MAX_GLYPH_SLOT_INDEX; ++slot)
@@ -856,7 +1007,7 @@ namespace
         player->SetPower(power, 0);
 
         uint32 skipped = 0;
-        if (g_Config.includeBars)
+        if (withBars)
         {
             for (uint8 button = 0; button < MAX_ACTION_BUTTONS; ++button)
                 player->removeActionButton(button);
@@ -878,14 +1029,18 @@ namespace
 
         player->SendTalentsInfoData(false);
         player->UpdatePlayerSetting(SETTING_SOURCE, SETTING_ACTIVE_SET + player->GetActiveSpec(), id);
+        if (plan.own || plan.reset)
+            ForgetEquipped(player);
+        else
+            RememberEquipped(player, set->name);
 
-        if (g_Config.loadCost)
-            player->ModifyMoney(-int32(g_Config.loadCost));
+        if (plan.cost)
+            player->ModifyMoney(-int32(plan.cost));
 
         // Each pet the set has talents for gets them at its next summon.
         {
             std::unordered_set<uint32> pets;
-            if (QueryResult result = CharacterDatabase.Query("SELECT DISTINCT pet_number FROM tofu_talent_set_pet_talent WHERE guid = {} AND set_id = {}", guid, id))
+            if (QueryResult result = !id ? nullptr : CharacterDatabase.Query("SELECT DISTINCT pet_number FROM tofu_talent_set_pet_talent WHERE guid = {} AND set_id = {}", guid, id))
             {
                 do
                     pets.insert(result->Fetch()[0].Get<uint32>());
@@ -900,26 +1055,54 @@ namespace
 
         player->SaveToDB(false, false);
 
+        std::string const mailed = offhandGuid && !player->GetItemByGuid(offhandGuid) ? " Your bags were full, so your offhand is in your mailbox." : "";
+        if (plan.reset)
+        {
+            LOG_INFO("module", "mod-tofu-character-services: {} (guid {}) reset the talents of spec {} for {} copper.", player->GetName(), guid, uint32(player->GetActiveSpec()) + 1, plan.cost);
+            Notify(player, "Your talents are reset." + mailed);
+            return;
+        }
+
         uint32 const wanted = PointsIn(set->talents);
-        LOG_INFO("module", "mod-tofu-character-services: {} (guid {}) loaded talent set {} '{}' into spec {}: {} of {} points, {} buttons skipped, {} copper.", player->GetName(), guid, id, set->name, uint32(player->GetActiveSpec()) + 1, learnedPoints, wanted, skipped, g_Config.loadCost);
+        LOG_INFO("module", "mod-tofu-character-services: {} (guid {}) loaded talent set {} '{}' into spec {}: {} of {} points, {} buttons skipped, {} copper.", player->GetName(), guid, id, set->name, uint32(player->GetActiveSpec()) + 1, learnedPoints, wanted, skipped, plan.cost);
 
         std::string text = "Loaded " + set->name + ": " + std::to_string(learnedPoints) + " of " + std::to_string(wanted) + " points";
         if (learnedPoints < wanted)
             text += " (not enough talent points for the rest)";
         if (skipped)
             text += "; " + std::to_string(skipped) + " action buttons skipped (spells you do not know)";
-        text += ".";
-        if (offhandGuid && !player->GetItemByGuid(offhandGuid))
-            text += " Your bags were full, so your offhand is in your mailbox.";
-        Notify(player, text);
+        Notify(player, text + "." + mailed);
+    }
+
+    // The checks that a load and a reset share; tells the player what is wrong. what: "Loading a talent set costs ".
+    bool MayChange(Player* player, uint32 cost, std::string const& what)
+    {
+        std::string const refusal = LoadRefusal(player);
+        if (!refusal.empty())
+        {
+            Notify(player, refusal);
+            return false;
+        }
+        if (cost && !player->HasEnoughMoney(cost))
+        {
+            Notify(player, what + MoneyText(cost) + ".");
+            return false;
+        }
+        return true;
+    }
+
+    // The set's own owner and GMs can delete it (Chris, 2026-12-29): any character of the account that saved it.
+    bool MayDelete(Player* player, uint32 ownerAccount)
+    {
+        return ownerAccount == player->GetSession()->GetAccountId() || player->GetSession()->GetSecurity() >= SEC_GAMEMASTER;
     }
 
     uint32 FreeSetId(std::vector<SetSummary> const& sets)
     {
-        for (uint32 id = 1; id <= MAX_SETS_LIMIT; ++id)
-            if (std::none_of(sets.begin(), sets.end(), [id](SetSummary const& s) { return s.id == id; }))
-                return id;
-        return 0;
+        uint32 id = 1;
+        while (std::any_of(sets.begin(), sets.end(), [id](SetSummary const& s) { return s.id == id; }))
+            ++id;
+        return id;
     }
 
     bool NameTaken(std::vector<SetSummary> const& sets, std::string const& name, uint32 exceptId)
@@ -932,6 +1115,18 @@ namespace
                 return true;
         }
         return false;
+    }
+
+    // The name itself, or with the first number behind it that is free: "Raid 2".
+    std::string FreeName(std::vector<SetSummary> const& sets, std::string const& name)
+    {
+        std::string free = name;
+        for (uint32 n = 2; NameTaken(sets, free, 0); ++n)
+        {
+            std::string const suffix = " " + std::to_string(n);
+            free = Trim(name.substr(0, NAME_MAX_LENGTH - suffix.size())) + suffix;
+        }
+        return free;
     }
 
     // Tells the player why a typed name cannot be used; true when it can. exceptId: the set being renamed.
@@ -956,8 +1151,9 @@ namespace TofuTalentSets
     void LoadConfig()
     {
         g_Config.enable = sConfigMgr->GetOption<bool>("TofuCharServices.TalentSets.Enable", false);
-        g_Config.maxSets = std::clamp<uint32>(sConfigMgr->GetOption<uint32>("TofuCharServices.TalentSets.MaxSets", 10), 1, MAX_SETS_LIMIT);
         g_Config.loadCost = sConfigMgr->GetOption<uint32>("TofuCharServices.TalentSets.LoadCost", 0);
+        g_Config.resetCost = sConfigMgr->GetOption<uint32>("TofuCharServices.TalentSets.ResetCost", 0);
+        g_Config.botPrefix = sConfigMgr->GetOption<std::string>("TofuCharServices.Migrate.ExcludedAccountPrefix", "RND");
         g_Config.includeGlyphs = sConfigMgr->GetOption<bool>("TofuCharServices.TalentSets.IncludeGlyphs", true);
         g_Config.includeBars = sConfigMgr->GetOption<bool>("TofuCharServices.TalentSets.IncludeActionBars", true);
         g_Config.clearOwnBuffs = sConfigMgr->GetOption<bool>("TofuCharServices.TalentSets.ClearOwnBuffs", true);
@@ -988,12 +1184,7 @@ namespace TofuTalentSets
     {
         if (!g_Config.enable)
             return "talent sets off";
-        return "talent sets on (" + std::to_string(g_Config.maxSets) + " per character, load " + std::to_string(g_Config.loadCost) + "c, glyphs " + (g_Config.includeGlyphs ? "on" : "off") + ", bars " + (g_Config.includeBars ? "on" : "off") + ", clear own buffs " + (g_Config.clearOwnBuffs ? "on" : "off") + ", " + std::to_string(g_Config.cooldownOnLoad.size()) + " cooldown-on-load spells)";
-    }
-
-    uint32 MaxSets()
-    {
-        return g_Config.maxSets;
+        return "talent sets on (load " + std::to_string(g_Config.loadCost) + "c, reset " + std::to_string(g_Config.resetCost) + "c, glyphs " + (g_Config.includeGlyphs ? "on" : "off") + ", bars " + (g_Config.includeBars ? "on" : "off") + ", clear own buffs " + (g_Config.clearOwnBuffs ? "on" : "off") + ", " + std::to_string(g_Config.cooldownOnLoad.size()) + " cooldown-on-load spells)";
     }
 
     uint32 LoadCost()
@@ -1001,43 +1192,152 @@ namespace TofuTalentSets
         return g_Config.loadCost;
     }
 
-    std::vector<Summary> List(Player* player)
+    uint32 ResetCost()
+    {
+        return g_Config.resetCost;
+    }
+
+    std::vector<Summary> List(Player* player, Scope scope)
     {
         std::vector<Summary> list;
         if (!g_Config.enable || IsBot(player))
             return list;
 
         uint32 const guid = player->GetGUID().GetCounter();
+        std::string const filter = OwnerFilter(player->getClass(), scope == Scope::Account ? player->GetSession()->GetAccountId() : 0, scope == Scope::Character ? guid : 0);
+        std::vector<BuildData> const saved = SavedBuilds(filter);
         uint32 const activeId = ActiveSetId(player);
-        bool const activeMatches = activeId && [&]()
+        TalentMap const mine = CaptureTalents(player);
+
+        // What a level 80 uses right now is left out when it is one of that character's saved sets, which is listed already.
+        if (scope != Scope::Character)
         {
-            std::optional<SetData> active = LoadSet(guid, activeId, false);
-            return active && active->talents == CaptureTalents(player);
-        }();
-        for (SetSummary const& set : LoadSummaries(guid))
-            list.push_back({ set.id, set.name, set.points, activeMatches && set.id == activeId });
+            std::set<std::pair<uint32, TalentMap>> listed;
+            for (BuildData const& build : saved)
+                listed.emplace(build.ownerGuid, build.talents);
+            for (BuildData const& build : CurrentBuilds(filter))
+                if (!listed.count({ build.ownerGuid, build.talents }))
+                    list.push_back({ build.ownerGuid, 0, DefaultName(build.ownerName, build.talents), build.ownerName, build.ownerLevel, PointsByTree(build.talents), false, false });
+        }
+        for (BuildData const& build : saved)
+            list.push_back({ build.ownerGuid, build.setId, build.name, build.ownerName, build.ownerLevel, PointsByTree(build.talents), build.ownerGuid == guid && build.setId == activeId && build.talents == mine, MayDelete(player, build.ownerAccount) });
         return list;
     }
 
-    bool Describe(Player* player, uint32 id, std::vector<Talent>& talents, std::vector<Glyph>& glyphs)
+    std::string Equipped(Player* player)
     {
         if (!g_Config.enable || IsBot(player))
-            return false;
-        std::optional<SetData> set = LoadSet(player->GetGUID().GetCounter(), id, false);
-        if (!set)
-            return false;
-        for (auto const& [talentId, rank] : set->talents)
-            talents.push_back({ talentId, uint32(rank) + 1 });
-        for (uint32 glyphId : set->glyphs)
-            if (GlyphPropertiesEntry const* glyph = glyphId ? sGlyphPropertiesStore.LookupEntry(glyphId) : nullptr)
-                glyphs.push_back({ glyph->SpellId, glyph->TypeFlags == 0 });
-        return true;
+            return "";
+        uint32 const guid = player->GetGUID().GetCounter();
+        TalentMap const mine = CaptureTalents(player);
+        if (uint32 const id = ActiveSetId(player))
+            if (std::optional<SetData> set = LoadSet(guid, id, false))
+                if (set->talents == mine)
+                    return set->name;
+        if (QueryResult result = CharacterDatabase.Query("SELECT name, talents FROM tofu_talent_equipped WHERE guid = {} AND spec = {}", guid, uint32(player->GetActiveSpec())))
+            if ((*result)[1].Get<std::string>() == TalentText(mine))
+                return (*result)[0].Get<std::string>();
+        return "";
     }
 
-    void Load(Player* player, uint32 id)
+    std::vector<Talent> Describe(Player* player, uint32 ownerGuid, uint32 id)
     {
-        if (g_Config.enable)
-            LoadSetInto(player, id);
+        std::vector<Talent> talents;
+        if (!g_Config.enable || IsBot(player))
+            return talents;
+        if (std::optional<BuildData> build = FindBuild(player, ownerGuid, id))
+            for (auto const& [talentId, rank] : build->talents)
+                talents.push_back({ talentId, uint32(rank) + 1 });
+        return talents;
+    }
+
+    std::vector<uint32> Glyphs(Player* player, uint32 ownerGuid, uint32 id)
+    {
+        std::vector<uint32> spells;
+        if (!g_Config.enable || !g_Config.includeGlyphs || IsBot(player) || !id || ownerGuid != player->GetGUID().GetCounter())
+            return spells;
+        if (std::optional<SetData> set = LoadSet(ownerGuid, id, false))
+            for (uint32 glyphId : set->glyphs)
+            {
+                GlyphPropertiesEntry const* glyph = glyphId ? sGlyphPropertiesStore.LookupEntry(glyphId) : nullptr;
+                spells.push_back(glyph ? glyph->SpellId : 0);
+            }
+        return spells;
+    }
+
+    void Load(Player* player, uint32 ownerGuid, uint32 id)
+    {
+        if (!g_Config.enable || !MayChange(player, g_Config.loadCost, "Loading a talent set costs "))
+            return;
+
+        // The set being left keeps the buttons, glyphs, and pet it had.
+        SyncActiveSet(player);
+
+        LoadPlan plan;
+        plan.cost = g_Config.loadCost;
+        uint32 const guid = player->GetGUID().GetCounter();
+        if (id && (!ownerGuid || ownerGuid == guid))
+        {
+            std::optional<SetData> set = LoadSet(guid, id, true);
+            if (!set)
+            {
+                Notify(player, "That talent set no longer exists.");
+                return;
+            }
+            if (set->classId != player->getClass())
+            {
+                Notify(player, "That talent set belongs to another class.");
+                return;
+            }
+            plan.set = std::move(*set);
+            plan.own = true;
+        }
+        else
+        {
+            std::optional<BuildData> build = FindBuild(player, ownerGuid, id);
+            if (!build || build->talents.empty())
+            {
+                Notify(player, "That talent set no longer exists.");
+                return;
+            }
+            plan.set.name = id ? build->name : DefaultName(build->ownerName, build->talents);
+            plan.set.classId = player->getClass();
+            plan.set.talents = std::move(build->talents);
+        }
+        ApplyLoad(player, plan);
+    }
+
+    void Reset(Player* player)
+    {
+        if (!g_Config.enable || !MayChange(player, g_Config.resetCost, "Resetting your talents costs "))
+            return;
+        if (CaptureTalents(player).empty())
+        {
+            Notify(player, "You have no talents to reset.");
+            return;
+        }
+        SyncActiveSet(player);
+        LoadPlan plan;
+        plan.reset = true;
+        plan.cost = g_Config.resetCost;
+        ApplyLoad(player, plan);
+    }
+
+    // Saves another character's build among this one's sets: its talents and name, with the glyphs, bars, and pet this character has now.
+    void Copy(Player* player, uint32 ownerGuid, uint32 id)
+    {
+        if (!g_Config.enable || IsBot(player))
+            return;
+        std::optional<BuildData> build = FindBuild(player, ownerGuid, id);
+        if (!build)
+        {
+            Notify(player, "That talent set no longer exists.");
+            return;
+        }
+        std::vector<SetSummary> const sets = LoadSummaries(player->GetGUID().GetCounter());
+        std::string const name = FreeName(sets, id ? build->name : DefaultName(build->ownerName, build->talents));
+        WriteSet(player, FreeSetId(sets), name, &build->talents);
+        Notify(player, "Saved a copy as " + name + ".");
     }
 
     void Overwrite(Player* player, uint32 id)
@@ -1053,39 +1353,44 @@ namespace TofuTalentSets
             Notify(player, "That talent set no longer exists.");
     }
 
-    void Delete(Player* player, uint32 id)
+    void Delete(Player* player, uint32 ownerGuid, uint32 id)
     {
         if (!g_Config.enable || IsBot(player))
             return;
-        uint32 const guid = player->GetGUID().GetCounter();
-        std::optional<SetData> set = LoadSet(guid, id, false);
-        if (!set)
+        // Of any class: a GM is not held to the list's.
+        QueryResult result = CharacterDatabase.Query("SELECT s.name, c.name, c.account FROM tofu_talent_set s JOIN characters c ON c.guid = s.guid WHERE s.guid = {} AND s.set_id = {}", ownerGuid, id);
+        if (!result)
         {
             Notify(player, "That talent set no longer exists.");
             return;
         }
-        DeleteSet(guid, id);
-        for (uint8 spec = 0; spec < MAX_TALENT_SPECS; ++spec)
-            if (player->GetPlayerSetting(SETTING_SOURCE, SETTING_ACTIVE_SET + spec).value == id)
-                player->UpdatePlayerSetting(SETTING_SOURCE, SETTING_ACTIVE_SET + spec, 0);
-        Notify(player, "Deleted " + set->name + ".");
+        std::string const name = (*result)[0].Get<std::string>();
+        std::string const ownerName = (*result)[1].Get<std::string>();
+        if (!MayDelete(player, (*result)[2].Get<uint32>()))
+        {
+            Notify(player, "Only the player who saved that talent set can delete it.");
+            return;
+        }
+        DeleteSet(ownerGuid, id);
+        if (Player* owner = ObjectAccessor::FindPlayerByLowGUID(ownerGuid))
+            for (uint8 spec = 0; spec < MAX_TALENT_SPECS; ++spec)
+                if (owner->GetPlayerSetting(SETTING_SOURCE, SETTING_ACTIVE_SET + spec).value == id)
+                    owner->UpdatePlayerSetting(SETTING_SOURCE, SETTING_ACTIVE_SET + spec, 0);
+        LOG_INFO("module", "mod-tofu-character-services: {} (guid {}) deleted talent set {} '{}' of {} (guid {}).", player->GetName(), player->GetGUID().GetCounter(), id, name, ownerName, ownerGuid);
+        Notify(player, "Deleted " + name + ".");
     }
 
     void SaveNew(Player* player, std::string const& typed)
     {
         if (!g_Config.enable || IsBot(player))
             return;
-        std::string const name = Trim(typed);
         std::vector<SetSummary> const sets = LoadSummaries(player->GetGUID().GetCounter());
-        if (!NameAllowed(player, sets, name, 0))
+        std::string name = Trim(typed);
+        if (name.empty())
+            name = FreeName(sets, DefaultName(player->GetName(), CaptureTalents(player)));
+        else if (!NameAllowed(player, sets, name, 0))
             return;
-        uint32 const id = sets.size() < g_Config.maxSets ? FreeSetId(sets) : 0;
-        if (!id)
-        {
-            Notify(player, "You have " + std::to_string(g_Config.maxSets) + " sets, the most you can keep. Overwrite or delete one.");
-            return;
-        }
-        WriteSet(player, id, name);
+        WriteSet(player, FreeSetId(sets), name);
         Notify(player, "Saved your current talents as " + name + ".");
     }
 
@@ -1127,6 +1432,7 @@ namespace
             trans->Append("DELETE FROM tofu_talent_set_action WHERE guid = {}", guid);
             trans->Append("DELETE FROM tofu_talent_set_pet_talent WHERE guid = {}", guid);
             trans->Append("DELETE FROM tofu_talent_set_pet_bar WHERE guid = {}", guid);
+            trans->Append("DELETE FROM tofu_talent_equipped WHERE guid = {}", guid);
         }
 
         // The pet is already removed when this runs (WorldSession::LogoutPlayer), so only bars and glyphs are synced.
@@ -1195,7 +1501,7 @@ namespace
         {
             if (!g_Config.enable)
                 return;
-            for (char const* table : { "tofu_talent_set", "tofu_talent_set_talent", "tofu_talent_set_action", "tofu_talent_set_pet_talent", "tofu_talent_set_pet_bar" })
+            for (char const* table : { "tofu_talent_set", "tofu_talent_set_talent", "tofu_talent_set_action", "tofu_talent_set_pet_talent", "tofu_talent_set_pet_bar", "tofu_talent_equipped" })
                 CharacterDatabase.DirectExecute("DELETE t FROM {} t LEFT JOIN characters c ON c.guid = t.guid WHERE c.guid IS NULL", table);
             // A hunter pet in the Journal's stable (mod-forever-journal) has no character_pet row until it is taken out, and keeps its sets. Without that module the table is missing.
             std::string const stored = CharacterDatabase.Query("SHOW TABLES LIKE 'mod_forever_journal_tofu_stable_pet'") ? " AND NOT EXISTS (SELECT 1 FROM mod_forever_journal_tofu_stable_pet s WHERE s.id = t.pet_number)" : "";

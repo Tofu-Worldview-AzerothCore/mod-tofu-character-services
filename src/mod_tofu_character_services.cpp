@@ -1315,9 +1315,6 @@ namespace TofuCharServices
 
         add("shelf", Flag(TofuCharacterShelf::IsEnabled()));
         add("maxActive", std::to_string(TofuCharacterShelf::MaxActive()));
-        add("talents", Flag(TofuTalentSets::IsEnabled()));
-        add("maxSets", std::to_string(TofuTalentSets::MaxSets()));
-        add("loadCost", std::to_string(TofuTalentSets::LoadCost()));
         add("alts", Flag(g_Config.autoAlt));
         return rows;
     }
@@ -1382,27 +1379,33 @@ namespace TofuCharServices
         return rows;
     }
 
-    std::vector<Row> TalentSets(Player* player)
+    Row TalentState(Player* player)
+    {
+        if (!Serves(player) || !TofuTalentSets::IsEnabled())
+            return { "0", "0", "0", "" };
+        return { "1", std::to_string(TofuTalentSets::LoadCost()), std::to_string(TofuTalentSets::ResetCost()), TofuTalentSets::Equipped(player) };
+    }
+
+    std::vector<Row> TalentBuilds(Player* player, std::string const& scope)
     {
         std::vector<Row> rows;
         if (!Serves(player))
             return rows;
-        for (TofuTalentSets::Summary const& set : TofuTalentSets::List(player))
-            rows.push_back({ std::to_string(set.id), set.name, std::to_string(set.points[0]), std::to_string(set.points[1]), std::to_string(set.points[2]), Flag(set.active) });
+        for (TofuTalentSets::Summary const& set : TofuTalentSets::List(player, scope == "s" ? TofuTalentSets::Scope::Server : scope == "a" ? TofuTalentSets::Scope::Account : TofuTalentSets::Scope::Character))
+            rows.push_back({ std::to_string(set.ownerGuid), std::to_string(set.id), set.name, set.ownerName, std::to_string(set.ownerLevel), std::to_string(set.points[0]), std::to_string(set.points[1]), std::to_string(set.points[2]), Flag(set.active), Flag(set.canDelete) });
         return rows;
     }
 
-    std::vector<Row> TalentSet(Player* player, unsigned int id)
+    std::vector<Row> TalentBuild(Player* player, unsigned int owner, unsigned int set)
     {
         std::vector<Row> rows;
-        std::vector<TofuTalentSets::Talent> talents;
-        std::vector<TofuTalentSets::Glyph> glyphs;
-        if (!Serves(player) || !TofuTalentSets::Describe(player, id, talents, glyphs))
+        if (!Serves(player))
             return rows;
-        for (TofuTalentSets::Talent const& talent : talents)
+        for (TofuTalentSets::Talent const& talent : TofuTalentSets::Describe(player, owner, set))
             rows.push_back({ "T", std::to_string(talent.id), std::to_string(talent.rank) });
-        for (TofuTalentSets::Glyph const& glyph : glyphs)
-            rows.push_back({ "G", Flag(glyph.major), std::to_string(glyph.spellId) });
+        std::vector<uint32> const glyphs = TofuTalentSets::Glyphs(player, owner, set);
+        for (std::size_t slot = 0; slot < glyphs.size(); ++slot)
+            rows.push_back({ "G", std::to_string(slot + 1), std::to_string(glyphs[slot]) });
         return rows;
     }
 
@@ -1485,13 +1488,17 @@ namespace TofuCharServices
         else if (action == "setsave")
             TofuTalentSets::SaveNew(player, a);
         else if (action == "setload")
-            TofuTalentSets::Load(player, id);
+            TofuTalentSets::Load(player, Acore::StringTo<uint32>(b).value_or(0), id);
+        else if (action == "setcopy")
+            TofuTalentSets::Copy(player, Acore::StringTo<uint32>(b).value_or(0), id);
+        else if (action == "talentreset")
+            TofuTalentSets::Reset(player);
         else if (action == "setover")
             TofuTalentSets::Overwrite(player, id);
         else if (action == "setname")
             TofuTalentSets::Rename(player, id, b);
         else if (action == "setdel")
-            TofuTalentSets::Delete(player, id);
+            TofuTalentSets::Delete(player, Acore::StringTo<uint32>(b).value_or(0), id);
         else
             return false;
         return true;

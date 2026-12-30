@@ -1,9 +1,10 @@
 /*
  * mod-tofu-character-services: what other modules may call.
  *
- * mod-forever-journal's Character Services page (src/JournalTofuServices.cpp there, included behind __has_include) reads
- * the state with the functions below and runs every button through Act. All of it is for the player's own character and
- * account, except Realm(), which lists names, levels, and classes only. Call from the world thread.
+ * mod-forever-journal's Services & Settings and Talents pages (src/JournalTofuServices.cpp there, included behind __has_include) read
+ * the state with the functions below and run every button through Act. All of it is for the player's own character and
+ * account, except Realm(), which lists names, levels, and classes only,
+ * and the talent builds, which every character of a class shares. Call from the world thread.
  *
  * A row is a list of plain values; the caller escapes them for its wire format.
  */
@@ -32,7 +33,6 @@ namespace TofuCharServices
     //   trackHerbs, trackOre, trackFish, glowHerbs, glowOre, glowQuest    the same for each kind of Node Tracking and Node Glow; when offered also each key with No: why the character gets nothing from it (empty: it does)
     //   xp               the character's rate, or -1 when not offered; xpMax the highest it can pick; when offered also xpNo why the rate cannot change now (empty: it can), xpPaused 1 while experience is paused, xpPauseNo why it cannot be paused, xpPauseCost copper for either
     //   shelf            1 when offered; maxActive
-    //   talents          1 when offered; maxSets, loadCost copper
     //   alts             1 when offered
     std::vector<Row> Overview(Player* player);
 
@@ -45,17 +45,23 @@ namespace TofuCharServices
     // Every autonomous alt on the realm: <name>, <level>, <class>, <1 in the world now>.
     std::vector<Row> Realm(Player* player);
 
-    // The character's talent sets: <id>, <name>, <points tree 1>, <2>, <3>, <1 active>.
-    std::vector<Row> TalentSets(Player* player);
+    // What the Talents page has to know: <1 when offered>, <load cost copper>, <reset cost copper>, <name of the build the active spec has, or empty>.
+    Row TalentState(Player* player);
 
-    // One set: "T", <Talent.dbc id>, <rank from 1> for each talent, "G", <1 major 0 minor>, <spell> for each glyph.
-    std::vector<Row> TalentSet(Player* player, unsigned int id);
+    // Talent builds of the character's class: scope "c" the character's own sets, "a" those of its account, "s" everyone's; "a" and "s" also what every level 80 uses right now (set 0).
+    // <owner guid>, <set, 0 current>, <name>, <owner name>, <owner level>, <points tree 1>, <2>, <3>, <1 in use>, <1 the player may delete it>.
+    std::vector<Row> TalentBuilds(Player* player, std::string const& scope);
+
+    // One build: "T", <Talent.dbc id>, <rank from 1> for each talent; for one of the character's own sets also "G", <slot 1 to 6>, <spell, 0 empty> for each glyph a load puts in.
+    std::vector<Row> TalentBuild(Player* player, unsigned int owner, unsigned int set);
 
     // Runs a button. The answer is a yellow line on screen and in chat, as every service gives. False for an action that does not exist.
     //   change, faction, cancel, unstuck, leave, refresh, xpreset          no values
     //   migrate <account name>, restore <guid>, aoe <1 or 0>, realm <1 or 0>, track <herbs, ore, fish, or all> <1 or 0>, glow <herbs, ore, quest, or all> <1 or 0>, xp <rate>, xppause <1 pause or 0 resume>
     //   order <guid> <up, down, top, or bottom>, shelve <guid>, take <guid>, swap <shelved guid> <listed guid>
-    //   setsave <name>, setload <id>, setover <id>, setname <id> <name>, setdel <id>
+    //   setsave <name, or empty for the usual one>, setover <set>, setname <set> <name>    the character's own sets
+    //   setload <set> <owner guid>, setcopy <set> <owner guid>, setdel <set> <owner guid>    any build in the lists
+    //   talentreset          no values
     bool Act(Player* player, std::string const& action, std::string const& a, std::string const& b);
 }
 

@@ -198,7 +198,9 @@ TofuCharServices.Shelf.MaxActive = 9
 #    TofuCharServices.TalentSets.Enable
 #        Description: Offer talent sets: save the active spec as a named set (talents, glyphs, the 144 action
 #                     buttons, and the talents and action bar of the hunter pet that is out), then load, overwrite,
-#                     rename, or delete sets. Loading rebuilds the active spec from the set at no reset cost; the
+#                     rename, or delete sets, with no limit on how many. Every character of the same class can read and
+#                     load the talents of every saved set, and what every level 80 uses right now (bot accounts, by
+#                     Migrate.ExcludedAccountPrefix, are left out). Loading rebuilds the active spec from the set at no reset cost; the
 #                     other dual spec is not touched. Refused for bots, when dead, in combat, in a duel, in a
 #                     battleground or arena, on a flight path, in a vehicle, while mounted, and for an Iron
 #                     Man character. An offhand that only Titan's Grip or Dual Wield allows comes off at a load and
@@ -210,17 +212,18 @@ TofuCharServices.Shelf.MaxActive = 9
 
 TofuCharServices.TalentSets.Enable = 0
 
-#    TofuCharServices.TalentSets.MaxSets
-#        Description: How many sets each character can keep (1 to 25).
-#        Default:     10
-
-TofuCharServices.TalentSets.MaxSets = 10
-
 #    TofuCharServices.TalentSets.LoadCost
 #        Description: Price of loading a set, in copper (10000 = 1 gold). Saving, renaming, and deleting are free.
 #        Default:     0 - Free
 
 TofuCharServices.TalentSets.LoadCost = 0
+
+#    TofuCharServices.TalentSets.ResetCost
+#        Description: Price of Reset Talents on the Journal's Talents page, in copper. It resets the active spec, and is
+#                     refused whenever loading a set is.
+#        Default:     0 - Free
+
+TofuCharServices.TalentSets.ResetCost = 0
 
 #    TofuCharServices.TalentSets.IncludeGlyphs
 #        Description: Loading a set also puts back the glyphs it was saved with, without using glyph items (as dual

@@ -6,7 +6,7 @@ Lets players handle chores on their own characters that otherwise need a game ma
 
 - Name, race, and faction changes, moves to another account, and restoring deleted characters.
 - Unstuck, leave combat, and a cooldown refresh in capital cities.
-- Saved talent sets with glyphs and action bars.
+- Saved talent sets with glyphs and action bars, without a limit, a talent reset, and the talents of every set and every level 80 for characters of the same class.
 - Character screen order (`.charorder`) and a shelf for characters past the screen's 10-character limit.
 - `makechar`, a console and administrator command that creates a character with an exact look.
 
