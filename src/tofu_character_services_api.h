@@ -45,11 +45,11 @@ namespace TofuCharServices
     // Every autonomous alt on the realm: <name>, <level>, <class>, <1 in the world now>.
     std::vector<Row> Realm(Player* player);
 
-    // What the Talents page has to know: <1 when offered>, <load cost copper>, <reset cost copper>, <name of the build the active spec has, or empty>.
+    // What the Talents page has to know: <1 when offered>, <load cost copper>, <reset cost copper>, <name of the build the active spec has, or empty>, <what Dual Talent Specialization costs in copper, -1 when the character has it or it is not offered>, <the level it opens at>.
     Row TalentState(Player* player);
 
-    // Talent builds of the character's class: scope "c" the character's own sets, "a" those of its account, "s" everyone's; "a" and "s" also what every level 80 uses right now (set 0).
-    // <owner guid>, <set, 0 current>, <name>, <owner name>, <owner level>, <points tree 1>, <2>, <3>, <1 in use>, <1 the player may delete it>.
+    // Talent builds of the character's class: scope "c" the character's own sets, "a" those of its account, "s" everyone's; "a" and "s" also what every level 80 uses right now (set 0). "s" has builds with equal talents once, as the first one, sorted by name.
+    // <owner guid>, <set, 0 current>, <name>, <owner name>, <owner level>, <points tree 1>, <2>, <3>, <1 in use>, <1 the player may delete it>. After a build of "s", one row for each other name its talents go by: "A", <owner guid>, <set>, <name>.
     std::vector<Row> TalentBuilds(Player* player, std::string const& scope);
 
     // One build: "T", <Talent.dbc id>, <rank from 1> for each talent; for one of the character's own sets also "G", <slot 1 to 6>, <spell, 0 empty> for each glyph a load puts in.
@@ -61,7 +61,7 @@ namespace TofuCharServices
     //   order <guid> <up, down, top, or bottom>, shelve <guid>, take <guid>, swap <shelved guid> <listed guid>
     //   setsave <name, or empty for the usual one>, setover <set>, setname <set> <name>    the character's own sets
     //   setload <set> <owner guid>, setcopy <set> <owner guid>, setdel <set> <owner guid>    any build in the lists
-    //   talentreset          no values
+    //   talentreset, dualspec          no values
     bool Act(Player* player, std::string const& action, std::string const& a, std::string const& b);
 }
 

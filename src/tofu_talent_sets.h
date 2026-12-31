@@ -11,6 +11,7 @@
 #include "Define.h"
 
 #include <array>
+#include <optional>
 #include <string>
 #include <vector>
 
@@ -34,8 +35,9 @@ namespace TofuTalentSets
         std::string ownerName;
         uint8 ownerLevel;
         std::array<uint32, 3> points;   // per tree, in the client's order
-        bool active;                    // the player's active spec was last loaded from or saved to it, and still matches
+        bool active;                    // the player's active spec was last loaded from or saved to it, and still matches; Server: it has these talents
         bool canDelete;
+        std::vector<std::string> otherNames;    // Server: what the later builds with the same talents are called
     };
 
     struct Talent
@@ -49,7 +51,10 @@ namespace TofuTalentSets
     std::string StatusText();
     uint32 LoadCost();
     uint32 ResetCost();
+    std::optional<uint32> DualSpecCost();   // nothing when it is not offered
+    uint32 DualSpecLevel();
 
+    // Server shows equal builds once, as the first one, sorted by name.
     std::vector<Summary> List(Player* player, Scope scope);
 
     // The name of the build the active spec has, empty when it has none or its talents have changed since.
@@ -66,6 +71,7 @@ namespace TofuTalentSets
     void Load(Player* player, uint32 ownerGuid, uint32 id);
     void Copy(Player* player, uint32 ownerGuid, uint32 id);
     void Reset(Player* player);
+    void LearnDualSpec(Player* player);    // the class trainers' Dual Talent Specialization, at their price
     void Overwrite(Player* player, uint32 id);
     void Rename(Player* player, uint32 id, std::string const& name);
     void Delete(Player* player, uint32 ownerGuid, uint32 id);

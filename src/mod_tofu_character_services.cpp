@@ -1382,8 +1382,8 @@ namespace TofuCharServices
     Row TalentState(Player* player)
     {
         if (!Serves(player) || !TofuTalentSets::IsEnabled())
-            return { "0", "0", "0", "" };
-        return { "1", std::to_string(TofuTalentSets::LoadCost()), std::to_string(TofuTalentSets::ResetCost()), TofuTalentSets::Equipped(player) };
+            return { "0", "0", "0", "", "-1", "0" };
+        return { "1", std::to_string(TofuTalentSets::LoadCost()), std::to_string(TofuTalentSets::ResetCost()), TofuTalentSets::Equipped(player), player->GetSpecsCount() == 1 && TofuTalentSets::DualSpecCost() ? std::to_string(*TofuTalentSets::DualSpecCost()) : "-1", std::to_string(TofuTalentSets::DualSpecLevel()) };
     }
 
     std::vector<Row> TalentBuilds(Player* player, std::string const& scope)
@@ -1392,7 +1392,11 @@ namespace TofuCharServices
         if (!Serves(player))
             return rows;
         for (TofuTalentSets::Summary const& set : TofuTalentSets::List(player, scope == "s" ? TofuTalentSets::Scope::Server : scope == "a" ? TofuTalentSets::Scope::Account : TofuTalentSets::Scope::Character))
+        {
             rows.push_back({ std::to_string(set.ownerGuid), std::to_string(set.id), set.name, set.ownerName, std::to_string(set.ownerLevel), std::to_string(set.points[0]), std::to_string(set.points[1]), std::to_string(set.points[2]), Flag(set.active), Flag(set.canDelete) });
+            for (std::string const& name : set.otherNames)
+                rows.push_back({ "A", std::to_string(set.ownerGuid), std::to_string(set.id), name });
+        }
         return rows;
     }
 
@@ -1493,6 +1497,8 @@ namespace TofuCharServices
             TofuTalentSets::Copy(player, Acore::StringTo<uint32>(b).value_or(0), id);
         else if (action == "talentreset")
             TofuTalentSets::Reset(player);
+        else if (action == "dualspec")
+            TofuTalentSets::LearnDualSpec(player);
         else if (action == "setover")
             TofuTalentSets::Overwrite(player, id);
         else if (action == "setname")

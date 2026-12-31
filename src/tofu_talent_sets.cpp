@@ -41,6 +41,11 @@
  * from the sets and from character_talent. A build of another character is its talents alone; the glyphs, bars, and pet of
  * the one that loads it stay. Its name is kept in tofu_talent_equipped with the talents it gave, and shows as equipped for
  * as long as the talents are still those. Bot accounts are left out. A reset is a load of a build with no talents.
+ *
+ * Equal builds (Chris, 2026-12-31): the server's list shows builds with the same talents and ranks once, under the name of
+ * the one that was there first, with the other names beside it. A set counts from when it was saved with those talents; what
+ * a level 80 uses without saving it, from when it was first seen (tofu_talent_seen: at a logout, when a list is opened, and
+ * when a set is saved). A build can only be taken from the list, so its first owner is always seen before the copies.
  */
 
 #include "tofu_talent_sets.h"
@@ -51,10 +56,12 @@
 #include "DBCStores.h"
 #include "DatabaseEnv.h"
 #include "GameTime.h"
+#include "GossipDef.h"
 #include "Group.h"
 #include "GroupReference.h"
 #include "Log.h"
 #include "ObjectAccessor.h"
+#include "ObjectMgr.h"
 #include "Pet.h"
 #include "Player.h"
 #include "ScriptMgr.h"
@@ -65,6 +72,7 @@
 #include "SpellMgr.h"
 #include "StringConvert.h"
 #include "Tokenize.h"
+#include "World.h"
 #include "WorldSession.h"
 
 #include <algorithm>
@@ -75,6 +83,7 @@
 #include <optional>
 #include <set>
 #include <string>
+#include <tuple>
 #include <unordered_map>
 #include <unordered_set>
 #include <vector>
@@ -91,6 +100,10 @@ namespace
     constexpr uint32 CHALLENGE_IRON_MAN = 7;
 
     constexpr std::size_t NAME_MAX_LENGTH = 24;
+
+    // What a class trainer casts for a Dual Talent Specialization.
+    constexpr uint32 SPELL_TEACH_DUAL_SPEC = 63680;
+    constexpr uint32 SPELL_LEARN_DUAL_SPEC = 63624;
 
     // Characters of this level list their current talents without saving them.
     constexpr uint8 LISTED_LEVEL = 80;
@@ -348,10 +361,13 @@ namespace
     {
         uint32 ownerGuid = 0;
         uint32 setId = 0;
-        std::string name;               // empty for setId 0
+        std::string name;               // for setId 0 the name it was taken under from another character, else the usual one
         std::string ownerName;
         uint32 ownerAccount = 0;
         uint8 ownerLevel = 0;
+        uint8 spec = 0;                 // for setId 0: the spec in use
+        uint32 since = 0;               // when the owner had these talents first; for setId 0 filled by SeeCurrent
+        bool taken = false;             // for setId 0: loaded from another character's build
         TalentMap talents;
     };
 
@@ -394,7 +410,7 @@ namespace
     std::vector<BuildData> SavedBuilds(std::string const& filter)
     {
         std::vector<BuildData> builds;
-        QueryResult result = CharacterDatabase.Query("SELECT s.guid, s.set_id, s.name, c.name, c.account, c.level, t.talent_id, t.talent_rank FROM tofu_talent_set s JOIN characters c ON c.guid = s.guid "
+        QueryResult result = CharacterDatabase.Query("SELECT s.guid, s.set_id, s.name, c.name, c.account, c.level, t.talent_id, t.talent_rank, s.saved_at FROM tofu_talent_set s JOIN characters c ON c.guid = s.guid "
             "LEFT JOIN tofu_talent_set_talent t ON t.guid = s.guid AND t.set_id = s.set_id WHERE s.class = c.class AND {} ORDER BY c.name, s.guid, s.set_id", filter);
         if (!result)
             return builds;
@@ -412,6 +428,7 @@ namespace
                 build.ownerName = fields[3].Get<std::string>();
                 build.ownerAccount = fields[4].Get<uint32>();
                 build.ownerLevel = fields[5].Get<uint8>();
+                build.since = fields[8].Get<uint32>();
                 builds.push_back(std::move(build));
             }
             if (!fields[6].IsNull())
@@ -420,11 +437,36 @@ namespace
         return builds;
     }
 
+    // The talents as text, to compare with later: "12:4,40:0".
+    std::string TalentText(TalentMap const& talents)
+    {
+        std::string text;
+        for (auto const& [talentId, rank] : talents)
+            text += (text.empty() ? "" : ",") + std::to_string(talentId) + ":" + std::to_string(uint32(rank));
+        return text;
+    }
+
+    // The rows of tofu_talent_equipped or tofu_talent_seen for the characters of a list: (guid, spec) -> value, talents.
+    template <typename T>
+    std::map<std::pair<uint32, uint8>, std::pair<T, std::string>> SpecRows(char const* table, char const* column, std::string const& filter)
+    {
+        std::map<std::pair<uint32, uint8>, std::pair<T, std::string>> rows;
+        if (QueryResult result = CharacterDatabase.Query("SELECT x.guid, x.spec, x.{}, x.talents FROM {} x JOIN characters c ON c.guid = x.guid WHERE {}", column, table, filter))
+        {
+            do
+            {
+                Field* fields = result->Fetch();
+                rows[{ fields[0].Get<uint32>(), fields[1].Get<uint8>() }] = { fields[2].Get<T>(), fields[3].Get<std::string>() };
+            } while (result->NextRow());
+        }
+        return rows;
+    }
+
     // What every character of LISTED_LEVEL uses right now: from the character itself while it is in the world, because the database is behind it, else as it was last saved.
     std::vector<BuildData> CurrentBuilds(std::string const& filter)
     {
         std::vector<BuildData> builds;
-        QueryResult result = CharacterDatabase.Query("SELECT c.guid, c.name, c.account, c.level, t.spell FROM characters c LEFT JOIN character_talent t ON t.guid = c.guid AND (t.specMask & (1 << c.activeTalentGroup)) <> 0 "
+        QueryResult result = CharacterDatabase.Query("SELECT c.guid, c.name, c.account, c.level, t.spell, c.activeTalentGroup FROM characters c LEFT JOIN character_talent t ON t.guid = c.guid AND (t.specMask & (1 << c.activeTalentGroup)) <> 0 "
             "WHERE c.level >= {} AND {} ORDER BY c.name, c.guid", uint32(LISTED_LEVEL), filter);
         if (!result)
             return builds;
@@ -439,6 +481,7 @@ namespace
                 build.ownerName = fields[1].Get<std::string>();
                 build.ownerAccount = fields[2].Get<uint32>();
                 build.ownerLevel = fields[3].Get<uint8>();
+                build.spec = fields[5].Get<uint8>();
                 builds.push_back(std::move(build));
             }
             if (fields[4].IsNull())
@@ -453,9 +496,58 @@ namespace
 
         for (BuildData& build : builds)
             if (Player* owner = ObjectAccessor::FindPlayerByLowGUID(build.ownerGuid))
+            {
                 build.talents = CaptureTalents(owner);
+                build.spec = owner->GetActiveSpec();
+            }
         std::erase_if(builds, [](BuildData const& build) { return build.talents.empty(); });
+
+        auto const equipped = SpecRows<std::string>("tofu_talent_equipped", "name", filter);
+        for (BuildData& build : builds)
+        {
+            auto itr = equipped.find({ build.ownerGuid, build.spec });
+            build.taken = itr != equipped.end() && itr->second.second == TalentText(build.talents);
+            build.name = build.taken ? itr->second.first : DefaultName(build.ownerName, build.talents);
+        }
         return builds;
+    }
+
+    // Fills in since when each of the current builds is in use, and writes down those not seen before.
+    void SeeCurrent(std::vector<BuildData>& builds, std::string const& filter)
+    {
+        auto const seen = SpecRows<uint32>("tofu_talent_seen", "since", filter);
+        uint32 const now = uint32(GameTime::GetGameTime().count());
+        CharacterDatabaseTransaction trans = CharacterDatabase.BeginTransaction();
+        bool any = false;
+        for (BuildData& build : builds)
+        {
+            std::string const text = TalentText(build.talents);
+            auto itr = seen.find({ build.ownerGuid, build.spec });
+            if (itr != seen.end() && itr->second.second == text)
+            {
+                build.since = itr->second.first;
+                continue;
+            }
+            build.since = now;
+            trans->Append("REPLACE INTO tofu_talent_seen (guid, spec, since, talents) VALUES ({}, {}, {}, '{}')", build.ownerGuid, uint32(build.spec), now, text);
+            any = true;
+        }
+        if (any)
+            CharacterDatabase.DirectCommitTransaction(trans);
+    }
+
+    // The same for one character in the world: since when it has its talents, now for one below LISTED_LEVEL.
+    uint32 SeeCurrent(Player* player)
+    {
+        BuildData build;
+        build.ownerGuid = player->GetGUID().GetCounter();
+        build.spec = player->GetActiveSpec();
+        build.talents = CaptureTalents(player);
+        if (player->GetLevel() < LISTED_LEVEL || build.talents.empty())
+            return uint32(GameTime::GetGameTime().count());
+        std::vector<BuildData> one{ std::move(build) };
+        SeeCurrent(one, "c.guid = " + std::to_string(player->GetGUID().GetCounter()));
+        return one.front().since;
     }
 
     // One build that this player may read; nothing for another class, a bot, or a deleted character.
@@ -468,15 +560,6 @@ namespace
             if (build.setId == setId)
                 return std::move(build);
         return std::nullopt;
-    }
-
-    // The talents as text, to compare with later: "12:4,40:0".
-    std::string TalentText(TalentMap const& talents)
-    {
-        std::string text;
-        for (auto const& [talentId, rank] : talents)
-            text += (text.empty() ? "" : ",") + std::to_string(talentId) + ":" + std::to_string(uint32(rank));
-        return text;
     }
 
     void ForgetEquipped(Player* player)
@@ -554,12 +637,18 @@ namespace
         TalentMap const talents = other ? *other : CaptureTalents(player);
         CharacterDatabase.EscapeString(name);
 
+        // Talents that were there before keep their time: those of the set that is overwritten, and those in use for a while.
+        uint32 since = other ? uint32(GameTime::GetGameTime().count()) : SeeCurrent(player);
+        if (std::optional<SetData> old = LoadSet(guid, id, false); old && old->talents == talents)
+            if (QueryResult result = CharacterDatabase.Query("SELECT saved_at FROM tofu_talent_set WHERE guid = {} AND set_id = {}", guid, id))
+                since = std::min(since, (*result)[0].Get<uint32>());
+
         CharacterDatabaseTransaction trans = CharacterDatabase.BeginTransaction();
         trans->Append("DELETE FROM tofu_talent_set WHERE guid = {} AND set_id = {}", guid, id);
         trans->Append("DELETE FROM tofu_talent_set_talent WHERE guid = {} AND set_id = {}", guid, id);
         trans->Append("DELETE FROM tofu_talent_set_pet_talent WHERE guid = {} AND set_id = {}", guid, id);
         trans->Append("DELETE FROM tofu_talent_set_pet_bar WHERE guid = {} AND set_id = {}", guid, id);
-        trans->Append("INSERT INTO tofu_talent_set (guid, set_id, name, class, saved_at) VALUES ({}, {}, '{}', {}, {})", guid, id, name, uint32(player->getClass()), uint32(GameTime::GetGameTime().count()));
+        trans->Append("INSERT INTO tofu_talent_set (guid, set_id, name, class, saved_at) VALUES ({}, {}, '{}', {}, {})", guid, id, name, uint32(player->getClass()), since);
         for (auto const& [talentId, rank] : talents)
             trans->Append("INSERT INTO tofu_talent_set_talent (guid, set_id, talent_id, talent_rank) VALUES ({}, {}, {}, {})", guid, id, talentId, uint32(rank));
         AppendGlyphs(trans, guid, id, CaptureGlyphs(player));
@@ -1059,7 +1148,7 @@ namespace
         if (plan.reset)
         {
             LOG_INFO("module", "mod-tofu-character-services: {} (guid {}) reset the talents of spec {} for {} copper.", player->GetName(), guid, uint32(player->GetActiveSpec()) + 1, plan.cost);
-            Notify(player, "Your talents are reset." + mailed);
+            Notify(player, "Your talents are unlearned." + mailed);
             return;
         }
 
@@ -1105,13 +1194,16 @@ namespace
         return id;
     }
 
+    bool SameName(std::string const& a, std::string const& b)
+    {
+        return std::equal(a.begin(), a.end(), b.begin(), b.end(), [](char x, char y) { return std::tolower(static_cast<unsigned char>(x)) == std::tolower(static_cast<unsigned char>(y)); });
+    }
+
     bool NameTaken(std::vector<SetSummary> const& sets, std::string const& name, uint32 exceptId)
     {
         for (SetSummary const& s : sets)
         {
-            if (s.id == exceptId || s.name.size() != name.size())
-                continue;
-            if (std::equal(s.name.begin(), s.name.end(), name.begin(), [](char a, char b) { return std::tolower(static_cast<unsigned char>(a)) == std::tolower(static_cast<unsigned char>(b)); }))
+            if (s.id != exceptId && SameName(s.name, name))
                 return true;
         }
         return false;
@@ -1209,18 +1301,56 @@ namespace TofuTalentSets
         uint32 const activeId = ActiveSetId(player);
         TalentMap const mine = CaptureTalents(player);
 
+        auto add = [&](BuildData const& build, bool active)
+        {
+            list.push_back({ build.ownerGuid, build.setId, build.name, build.ownerName, build.ownerLevel, PointsByTree(build.talents), active, build.setId && MayDelete(player, build.ownerAccount), {} });
+        };
+
         // What a level 80 uses right now is left out when it is one of that character's saved sets, which is listed already.
+        std::vector<BuildData> builds;
         if (scope != Scope::Character)
         {
             std::set<std::pair<uint32, TalentMap>> listed;
             for (BuildData const& build : saved)
                 listed.emplace(build.ownerGuid, build.talents);
-            for (BuildData const& build : CurrentBuilds(filter))
+            std::vector<BuildData> current = CurrentBuilds(filter);
+            if (scope == Scope::Server)
+                SeeCurrent(current, filter);
+            for (BuildData& build : current)
                 if (!listed.count({ build.ownerGuid, build.talents }))
-                    list.push_back({ build.ownerGuid, 0, DefaultName(build.ownerName, build.talents), build.ownerName, build.ownerLevel, PointsByTree(build.talents), false, false });
+                    builds.push_back(std::move(build));
         }
-        for (BuildData const& build : saved)
-            list.push_back({ build.ownerGuid, build.setId, build.name, build.ownerName, build.ownerLevel, PointsByTree(build.talents), build.ownerGuid == guid && build.setId == activeId && build.talents == mine, MayDelete(player, build.ownerAccount) });
+        builds.insert(builds.end(), saved.begin(), saved.end());
+
+        if (scope != Scope::Server)
+        {
+            for (BuildData const& build : builds)
+                add(build, build.setId && build.ownerGuid == guid && build.setId == activeId && build.talents == mine);
+            return list;
+        }
+
+        // Equal builds once, under the first one's name. What was taken from another character comes after what was not, when both are as old.
+        std::stable_sort(builds.begin(), builds.end(), [](BuildData const& a, BuildData const& b)
+        {
+            return std::tie(a.since, a.taken, a.ownerName, a.ownerGuid, a.setId) < std::tie(b.since, b.taken, b.ownerName, b.ownerGuid, b.setId);
+        });
+        std::map<TalentMap, std::size_t> first;
+        for (BuildData const& build : builds)
+        {
+            auto const [itr, isNew] = first.try_emplace(build.talents, list.size());
+            if (isNew)
+            {
+                add(build, build.talents == mine);
+                continue;
+            }
+            Summary& row = list[itr->second];
+            if (!SameName(row.name, build.name) && std::none_of(row.otherNames.begin(), row.otherNames.end(), [&build](std::string const& name) { return SameName(name, build.name); }))
+                row.otherNames.push_back(build.name);
+        }
+        std::stable_sort(list.begin(), list.end(), [](Summary const& a, Summary const& b)
+        {
+            return std::lexicographical_compare(a.name.begin(), a.name.end(), b.name.begin(), b.name.end(), [](char x, char y) { return std::tolower(static_cast<unsigned char>(x)) < std::tolower(static_cast<unsigned char>(y)); });
+        });
         return list;
     }
 
@@ -1300,7 +1430,7 @@ namespace TofuTalentSets
                 Notify(player, "That talent set no longer exists.");
                 return;
             }
-            plan.set.name = id ? build->name : DefaultName(build->ownerName, build->talents);
+            plan.set.name = build->name;
             plan.set.classId = player->getClass();
             plan.set.talents = std::move(build->talents);
         }
@@ -1309,11 +1439,11 @@ namespace TofuTalentSets
 
     void Reset(Player* player)
     {
-        if (!g_Config.enable || !MayChange(player, g_Config.resetCost, "Resetting your talents costs "))
+        if (!g_Config.enable || !MayChange(player, g_Config.resetCost, "Unlearning your talents costs "))
             return;
         if (CaptureTalents(player).empty())
         {
-            Notify(player, "You have no talents to reset.");
+            Notify(player, "You have no talents to unlearn.");
             return;
         }
         SyncActiveSet(player);
@@ -1335,9 +1465,57 @@ namespace TofuTalentSets
             return;
         }
         std::vector<SetSummary> const sets = LoadSummaries(player->GetGUID().GetCounter());
-        std::string const name = FreeName(sets, id ? build->name : DefaultName(build->ownerName, build->talents));
+        std::string const name = FreeName(sets, build->name);
         WriteSet(player, FreeSetId(sets), name, &build->talents);
         Notify(player, "Saved a copy as " + name + ".");
+    }
+
+    // The price in the class trainers' own menu (menu 0, which every trainer without one of its own shows), so both always cost the same.
+    std::optional<uint32> DualSpecCost()
+    {
+        if (!g_Config.enable)
+            return std::nullopt;
+        auto const options = sObjectMgr->GetGossipMenuItemsMapBounds(0);
+        for (auto itr = options.first; itr != options.second; ++itr)
+            if (itr->second.OptionType == GOSSIP_OPTION_LEARNDUALSPEC)
+                return itr->second.BoxMoney;
+        return std::nullopt;
+    }
+
+    uint32 DualSpecLevel()
+    {
+        return sWorld->getIntConfig(CONFIG_MIN_DUALSPEC_LEVEL);
+    }
+
+    // As GOSSIP_OPTION_LEARNDUALSPEC in Player::OnGossipSelect.
+    void LearnDualSpec(Player* player)
+    {
+        if (IsBot(player))
+            return;
+        std::optional<uint32> const cost = DualSpecCost();
+        if (!cost)
+            Notify(player, "Dual Talent Specialization is not offered here.");
+        else if (player->GetSpecsCount() > 1)
+            Notify(player, "You already have a Dual Talent Specialization.");
+        else if (player->GetLevel() < DualSpecLevel())
+            Notify(player, "Dual Talent Specialization opens at level " + std::to_string(DualSpecLevel()) + ".");
+        else if (!player->IsAlive())
+            Notify(player, "You cannot do that while you are dead.");
+        else if (!player->HasEnoughMoney(*cost))
+            Notify(player, "A Dual Talent Specialization costs " + MoneyText(*cost) + ".");
+        else
+        {
+            player->CastSpell(player, SPELL_TEACH_DUAL_SPEC, true, nullptr, nullptr, player->GetGUID());
+            player->CastSpell(player, SPELL_LEARN_DUAL_SPEC, true, nullptr, nullptr, player->GetGUID());
+            if (player->GetSpecsCount() < 2)
+            {
+                Notify(player, "That did not work. Nothing was charged. Try again in a moment.");
+                return;
+            }
+            player->ModifyMoney(-int32(*cost));
+            LOG_INFO("module", "mod-tofu-character-services: {} (guid {}) learned dual specialization for {} copper.", player->GetName(), player->GetGUID().GetCounter(), *cost);
+            Notify(player, "You have learned Dual Talent Specialization.");
+        }
     }
 
     void Overwrite(Player* player, uint32 id)
@@ -1433,6 +1611,7 @@ namespace
             trans->Append("DELETE FROM tofu_talent_set_pet_talent WHERE guid = {}", guid);
             trans->Append("DELETE FROM tofu_talent_set_pet_bar WHERE guid = {}", guid);
             trans->Append("DELETE FROM tofu_talent_equipped WHERE guid = {}", guid);
+            trans->Append("DELETE FROM tofu_talent_seen WHERE guid = {}", guid);
         }
 
         // The pet is already removed when this runs (WorldSession::LogoutPlayer), so only bars and glyphs are synced.
@@ -1445,7 +1624,10 @@ namespace
                 g_PendingPets.erase(player->GetGUID().GetCounter());
             }
             if (g_Config.enable && !IsBot(player))
+            {
                 SyncActiveSet(player);
+                SeeCurrent(player);
+            }
         }
     };
 
@@ -1501,7 +1683,7 @@ namespace
         {
             if (!g_Config.enable)
                 return;
-            for (char const* table : { "tofu_talent_set", "tofu_talent_set_talent", "tofu_talent_set_action", "tofu_talent_set_pet_talent", "tofu_talent_set_pet_bar", "tofu_talent_equipped" })
+            for (char const* table : { "tofu_talent_set", "tofu_talent_set_talent", "tofu_talent_set_action", "tofu_talent_set_pet_talent", "tofu_talent_set_pet_bar", "tofu_talent_equipped", "tofu_talent_seen" })
                 CharacterDatabase.DirectExecute("DELETE t FROM {} t LEFT JOIN characters c ON c.guid = t.guid WHERE c.guid IS NULL", table);
             // A hunter pet in the Journal's stable (mod-forever-journal) has no character_pet row until it is taken out, and keeps its sets. Without that module the table is missing.
             std::string const stored = CharacterDatabase.Query("SHOW TABLES LIKE 'mod_forever_journal_tofu_stable_pet'") ? " AND NOT EXISTS (SELECT 1 FROM mod_forever_journal_tofu_stable_pet s WHERE s.id = t.pet_number)" : "";
